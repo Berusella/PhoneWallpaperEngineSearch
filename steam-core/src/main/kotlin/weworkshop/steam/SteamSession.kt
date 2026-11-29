@@ -23,6 +23,10 @@ import java.util.concurrent.TimeUnit
 /** Result of a logon attempt. [ok] is true only for EResult.OK. */
 data class LogOnOutcome(val result: EResult, val extendedResult: EResult?, val steamId: String?) {
     val ok: Boolean get() = result == EResult.OK
+
+    /** e.g. "OK" or "AccountLogonDenied / InvalidPassword" (extended result only when it says something). */
+    val describe: String
+        get() = result.toString() + (extendedResult?.takeIf { it != EResult.Invalid && it != result }?.let { " / $it" } ?: "")
 }
 
 /**

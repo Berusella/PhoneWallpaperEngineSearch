@@ -26,6 +26,8 @@ val zstdAndroid: Configuration by configurations.creating {
 dependencies {
     implementation(project(":steam-core"))
     implementation(libs.zstd.jni)
+    // ktor logs through SLF4J; bind it to a no-op logger so library logging stays off.
+    runtimeOnly(libs.slf4j.nop)
     zstdAndroid("com.github.luben:zstd-jni:${libs.versions.zstd.get()}@aar")
 }
 

@@ -114,7 +114,7 @@ class Cli {
         s.connect()
         val r = s.logOnAnonymous()
         val ms = (System.nanoTime() - start) / 1_000_000
-        out("anonymous logon: ${r.result}${r.extendedResult?.let { " / $it" } ?: ""}, steamid ${r.steamId}, ${ms} ms")
+        out("anonymous logon: ${r.describe}, steamid ${r.steamId}, ${ms} ms")
         printMemory()
         return if (r.ok) EXIT_OK else EXIT_FAIL
     }
@@ -168,7 +168,7 @@ class Cli {
         // Prove the saved token works the way whoami/download will use it.
         val r = s.logOnWithRefreshToken(result.accountName, result.refreshToken)
         if (!r.ok) {
-            err("token saved to ${store.file}, but logging on with it failed: ${r.result}")
+            err("token saved to ${store.file}, but logging on with it failed: ${r.describe}")
             return EXIT_FAIL
         }
         out("logged in as ${result.accountName}, token saved")
@@ -197,7 +197,7 @@ class Cli {
         val r = if (login == null) s.logOnAnonymous() else s.logOnWithRefreshToken(login.accountName, login.refreshToken)
         if (!r.ok) {
             val code = if (login == null) EXIT_FAIL else explainRejected(r, store)
-            out("RESULT: FAILED logon ${r.result}")
+            out("RESULT: FAILED logon ${r.describe}")
             return code
         }
         val licenses = if (login == null) emptyList() else s.awaitLicenses()
@@ -237,10 +237,10 @@ class Cli {
             EResult.NoConnection, EResult.RateLimitExceeded,
         )
         return if (r.result in transient) {
-            err("Steam logon failed temporarily (${r.result}); try again in a minute")
+            err("Steam logon failed temporarily (${r.describe}); try again in a minute")
             EXIT_FAIL
         } else {
-            err("Steam rejected the saved token (${r.result}). ${store.file} was kept; run 'login' to replace it.")
+            err("Steam rejected the saved token (${r.describe}). ${store.file} was kept; run 'login' to replace it.")
             EXIT_TOKEN_REJECTED
         }
     }

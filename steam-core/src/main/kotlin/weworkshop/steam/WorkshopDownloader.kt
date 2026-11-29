@@ -4,6 +4,7 @@ import `in`.dragonbra.javasteam.depotdownloader.DepotDownloader
 import `in`.dragonbra.javasteam.depotdownloader.IDownloadListener
 import `in`.dragonbra.javasteam.depotdownloader.data.DownloadItem
 import `in`.dragonbra.javasteam.depotdownloader.data.PubFileItem
+import `in`.dragonbra.javasteam.enums.EWorkshopFileType
 import `in`.dragonbra.javasteam.steam.handlers.steamapps.License
 import `in`.dragonbra.javasteam.util.log.LogListener
 import `in`.dragonbra.javasteam.util.log.LogManager
@@ -25,7 +26,9 @@ import java.util.concurrent.atomic.AtomicLong
  *  - an item that throws fires onDownloadFailed but never completes getCompletion()
  *    -> we wait on our own future fed by both;
  *  - a chunk that fails to download/decompress is dropped and the downloader waits for it
- *    forever -> we stop after [stallTimeoutSec] without any progress.
+ *    forever -> we stop after [stallTimeoutSec] without any progress;
+ *  - ordinary Workshop items (file type 0) are skipped as "unsupported file type First"
+ *    -> see [allowWorkshopFileTypeZero].
  */
 class WorkshopDownloader(
     private val session: SteamSession,
@@ -86,6 +89,7 @@ class WorkshopDownloader(
             override fun onDownloadFailed(item: DownloadItem, error: Throwable) { done.completeExceptionally(error) }
         }
 
+        allowWorkshopFileTypeZero()
         outputDir.mkdirs()
         LogManager.addListener(errorCollector)
         // Phone-friendly limits: fewer parallel 1 MB chunk buffers than the default 8/8.
@@ -132,6 +136,30 @@ class WorkshopDownloader(
                 if (errors.isNotEmpty()) out("note: ${errors.size} error(s) were logged and recovered from")
                 if (filesReported.get() == 0) out("note: no files were written in this run (already up to date?)")
             }
+        }
+    }
+
+    companion object {
+        /**
+         * Works around a JavaSteam 1.8.0 bug (still on master as of Dec 2025): in
+         * EWorkshopFileType both First and Community have the value 0, and
+         * EWorkshopFileType.from(0) returns First. DepotDownloader's private
+         * SupportedWorkshopFileTypes set lists Community but not First, so it skips every
+         * normal Workshop item with "has unsupported file type First" and then never
+         * completes. Adding First to that set fixes it. The set is a Kotlin setOf(), which
+         * is a mutable LinkedHashSet underneath.
+         */
+        @Synchronized
+        fun allowWorkshopFileTypeZero(): Boolean = try {
+            val field = DepotDownloader::class.java.getDeclaredField("SupportedWorkshopFileTypes")
+            field.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val types = field.get(null) as MutableSet<EWorkshopFileType>
+            types.add(EWorkshopFileType.First)
+            true
+        } catch (e: Exception) {
+            // If a JavaSteam update renames the field, fail loudly instead of hanging later.
+            throw IllegalStateException("cannot apply the Workshop file type workaround (JavaSteam changed?): $e", e)
         }
     }
 }

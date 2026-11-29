@@ -6,6 +6,7 @@ bouncycastle = "1.83"      # JavaSteam's CryptoHelper loads BouncyCastle by refl
 xz = "1.11"                # compileOnly in JavaSteam; needed for LZMA (VZip) chunks
 zstd = "1.5.7-6"           # compileOnly in JavaSteam; needed for zstd (VZstd) chunks
 shadow = "8.3.9"
+slf4j = "2.0.17"           # slf4j-api version ktor 3.3.3 brings in
 
 [libraries]
 javasteam = { module = "in.dragonbra:javasteam", version.ref = "javasteam" }
@@ -13,6 +14,7 @@ javasteam-depotdownloader = { module = "in.dragonbra:javasteam-depotdownloader",
 kotlinx-coroutines = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 bouncycastle = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
 xz = { module = "org.tukaani:xz", version.ref = "xz" }
+slf4j-nop = { module = "org.slf4j:slf4j-nop", version.ref = "slf4j" }
 zstd-jni = { module = "com.github.luben:zstd-jni", version.ref = "zstd" }
 
 [plugins]
