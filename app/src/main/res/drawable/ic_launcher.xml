@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Placeholder icon: a down arrow into a tray, accent blue on graphite. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path android:fillColor="#FF18191C" android:pathData="M4,0h40a4,4 0 0 1 4,4v40a4,4 0 0 1 -4,4h-40a4,4 0 0 1 -4,-4v-40a4,4 0 0 1 4,-4z" />
+    <path android:fillColor="#FF8AB4F8" android:pathData="M22,10h4v16l6,-6 3,3 -11,11 -11,-11 3,-3 6,6z" />
+    <path android:fillColor="#FF8AB4F8" android:pathData="M10,32h4v4h20v-4h4v8h-28z" />
+</vector>
