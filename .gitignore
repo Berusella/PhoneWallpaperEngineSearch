@@ -24,3 +24,21 @@ downloads/
 out/
 .DepotDownloader/
 depots/
+
+# Android signing material: the only copy lives in ~/.local/share/we-android/ on the phone
+# and in the repository's Actions secrets. Never commit any of it.
+*.jks
+*.keystore
+*.p12
+*.pfx
+keystore.properties
+signing.properties
+*password*.txt
+key-alias.txt
+
+# Android build outputs and downloaded artifacts
+*.apk
+*.aab
+*.idsig
+captures/
+emulator-logcat.txt

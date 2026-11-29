@@ -2,6 +2,7 @@ rootProject.name = "PhoneWallpaperEngineSearch"
 
 pluginManagement {
     repositories {
+        google()
         gradlePluginPortal()
         mavenCentral()
     }
@@ -10,6 +11,7 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        google()
         mavenCentral()
     }
 }
@@ -17,4 +19,5 @@ dependencyResolutionManagement {
 // steam-core: the Steam layer (login, token logon, Workshop download). Plain JVM
 //             Kotlin so the future Android `app/` module can depend on it.
 // cli:        prototype 1, a command-line front end packaged as a fat jar for Termux.
-include("steam-core", "cli")
+// app:        prototype 2, the Android app (Jetpack Compose) on top of steam-core.
+include("steam-core", "cli", "app")
