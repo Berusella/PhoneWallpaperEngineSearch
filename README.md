@@ -1,21 +1,51 @@
 # PhoneWallpaperEngineSearch
 
-The goal is a standalone Android app that browses and downloads Wallpaper Engine Workshop items (Steam app 431960) without a PC. This repository holds prototype 1: a command-line program, run in Termux, that checks whether [JavaSteam](https://github.com/Longi94/JavaSteam) 1.8.0 can do the Steam side of that app on a phone. It signs in with Steam's current auth flow, saves a refresh token, signs in again from the token without a password, and downloads one Workshop item.
+The goal is a standalone Android app that browses and downloads Wallpaper Engine Workshop items (Steam app 431960) without a PC. The Steam side runs on [JavaSteam](https://github.com/Longi94/JavaSteam) 1.8.0. There are two prototypes so far:
 
-There's no app UI yet.
+- Prototype 1 is a command-line program for Termux. It showed that JavaSteam can sign in with Steam Guard, save a refresh token, sign in again from the token, and download a Workshop item on the phone.
+- Prototype 2 is a small Android app that does the same inside a real app: sign in, keep the token in the Android Keystore, and download one item into `Download/WE-Workshop/<id>/`.
+
+There's no browsing or search yet.
 
 ## Layout
 
-- `steam-core/` is the Steam layer the Android app will reuse: `SteamSession` (connect, credential sign-in, token sign-in, callbacks), `WorkshopDownloader`, and `ZstdCheck`. It's plain JVM Kotlin compiled to Java 17 bytecode.
+- `steam-core/` is the Steam layer both front ends share: `SteamSession` (connect, credential sign-in, token sign-in, item details), `WorkshopDownloader`, `ZstdCheck` and `CryptoCheck`. It's plain JVM Kotlin compiled to Java 17 bytecode.
 - `cli/` is the Termux front end: argument handling, token file, Steam Guard prompts, and the fat jar `we-spike.jar`.
-
-An Android `app/` module can sit next to these later and depend on `steam-core`.
+- `app/` is the Android app (package `io.github.berusella.wesearch`, Android 11 or later). `SteamRepository` holds the session and runs all Steam work off the main thread, `SteamService` is the foreground service, `TokenStore` encrypts the saved token, and `ui/` has the Compose screen.
 
 ## How it's built
 
-The phone doesn't have enough RAM for Gradle, so GitHub Actions builds the jar (`.github/workflows/build.yml`). Every push runs `./gradlew :cli:shadowJar` on JDK 21, smoke-tests the jar, and uploads it as the `we-spike-jar` artifact. The Gradle wrapper jar matches the checksum Gradle publishes for 8.14.3.
+The phone doesn't have enough RAM for Gradle, so GitHub Actions builds everything (`.github/workflows/build.yml`) in three jobs:
 
-## Run it on the phone
+- `cli-jar` runs the `steam-core` unit tests, builds `we-spike.jar`, smoke-tests it and uploads it as `we-spike-jar`.
+- `apk` runs the app's unit tests and builds the release APK. On the owner's pushes and manual runs on `main`, it signs the APK with the release key from the repository's Actions secrets and uploads it as `we-search-apk`. Other branches build an unsigned APK and upload nothing. The version code is the workflow run number, so each APK installs as an update over the last one.
+- `emulator-smoke` starts an Android 11 emulator, launches the app, runs the zstd and crypto self-tests and a Keystore round trip, and signs in to Steam anonymously from inside the app process. It has no access to the secrets, and a failure there doesn't stop the APK upload.
+
+The workflow only runs on pushes and manual runs, never on pull requests, and pins every action to a commit SHA. The Gradle wrapper jar matches the checksum Gradle publishes for 8.14.3.
+
+## Install the app
+
+1. Download the newest APK in Termux:
+
+   ```sh
+   cd ~/PhoneWallpaperEngineSearch
+   rm -rf ~/storage/downloads/WE-Search-apk
+   gh run download -n we-search-apk -D ~/storage/downloads/WE-Search-apk
+   ```
+
+2. In a file manager, open `Download/WE-Search-apk/app-release.apk` and tap Install. The first time, Android asks you to allow installs from the file manager; turn on Allow from this source and go back. Play Protect may warn about an unknown developer; tap More details, then Install anyway.
+
+3. Open WE Search. Under Storage, tap Allow all files access and turn on "Allow access to manage all files". The app writes to `Download/WE-Workshop/`, the same folder Termux uses, and needs this to replace or delete files that it didn't create itself.
+
+4. Under Steam, enter your username and password and tap Sign in. If your account uses the Steam mobile app, the app says "Approve the sign-in in the Steam app". Switch to the Steam app, approve, and come back; a notification shows that WE Search is still waiting. To type a Steam Guard code instead, select the checkbox before you sign in, or tap Use a code instead while it waits.
+
+5. Under Download, keep the item ID or enter another one, then tap Download. The files go to `Download/WE-Workshop/<id>/`. The result line shows the size and file count.
+
+Next time you open the app, it signs in with the saved token. Sign out deletes the token and its Keystore key.
+
+If something goes wrong, tap Copy log and paste the text where you need it. The log shows every step (connection, Steam Guard step, sign-in result, license count, item details, depot and manifest, progress, result) and stack traces for errors. It never contains the password, Steam Guard codes or tokens, and the account name shows as `<account>`. If the app crashed last time, the log starts with that crash.
+
+## Run the CLI on the phone
 
 You need Termux with `openjdk-21` (`pkg install openjdk-21`) and the GitHub CLI signed in.
 
@@ -53,11 +83,25 @@ You need Termux with `openjdk-21` (`pkg install openjdk-21`) and the GitHub CLI 
 
 Run `--help` for all options. `anon` signs in anonymously and needs no account, so it's a quick network test.
 
-## Where the token lives
+## Where the CLI keeps the token
 
 `login` writes `~/.local/share/we-spike/login.properties` (directory mode 0700, file mode 0600) with the account name and refresh token. Set `WE_SPIKE_HOME` to use another directory. The program never prints the token or the password, and never accepts the password as an argument or environment variable. If Steam rejects the token, `whoami` and `download` say so, keep the file, and exit with code 3; run `login` again to replace it.
 
 `whoami` and `download` exit at once with code 2, without contacting Steam, when there's no saved token.
+
+## How the app stores the token
+
+`TokenStore` creates an AES-256-GCM key inside the Android Keystore, encrypts the account name and refresh token with it, and writes the result to the app's `no_backup` folder. The manifest turns off backups (`allowBackup="false"` and data extraction rules that exclude everything). It uses the Keystore directly because every API in `androidx.security:security-crypto` (EncryptedSharedPreferences) has been deprecated since version 1.1.0.
+
+## Android notes
+
+JavaSteam asks for its ciphers from a security provider named "BC". Android ships its own cut-down provider under that name, and JavaSteam's attempt to add the full BouncyCastle silently fails because the name is taken. At startup, `CryptoSetup` removes the platform "BC" and adds BouncyCastle 1.83 at the end of the provider list, so code that doesn't name a provider still uses Android's own. `CryptoCheck` then tests every cipher that sign-in and downloads use.
+
+The app takes zstd-jni from its Android AAR, which packages `libzstd-jni` for each ABI under `lib/`. The plain zstd-jni jar must stay off the app's classpath.
+
+Downloads and the password sign-in run in `SteamRepository`, which lives as long as the process. While either one runs, `SteamService` (a `dataSync` foreground service) keeps the process in the foreground with a notification that has a Cancel button.
+
+The release build doesn't use R8. A minified build would need keep rules for JavaSteam (the reflection in `WorkshopDownloader.allowWorkshopFileTypeZero`, `UnifiedService` subclasses that JavaSteam creates by reflection, and generated protobuf classes) and for BouncyCastle's provider classes.
 
 ## Workarounds for JavaSteam 1.8.0 on Termux
 
@@ -67,6 +111,6 @@ JavaSteam's `EWorkshopFileType.from(0)` returns `First` instead of `Community`, 
 
 DepotDownloader can also wait forever after a failed chunk, or report success after skipping a depot it can't access. `WorkshopDownloader` stops after 120 seconds without progress, counts the files on disk, and reports the skipped depot's error as the failure reason. Every command also has an overall time limit (`--timeout SECONDS`).
 
-## Memory
+## CLI memory use
 
 `-Xmx256m` works on a phone with about 1.3 GB free. An anonymous sign-in used about 13 MB of heap and 114 MB of resident memory.

@@ -21,6 +21,8 @@ dependencies {
     // JavaSteam publishes coroutines as a runtime-only dependency, but DepotDownloader's
     // constructor mentions kotlinx.coroutines.Job, so the compiler needs it too.
     implementation(libs.kotlinx.coroutines)
+    // Also runtime-only in JavaSteam; SteamSession builds a PublishedFile request message.
+    implementation(libs.protobuf.java)
 
     // Pure-Java runtime needs of JavaSteam that it does not pull in itself. They work the
     // same on desktop and Android, so they live here.
