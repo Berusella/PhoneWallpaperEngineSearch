@@ -130,7 +130,7 @@ class Cli {
     private fun authProbe(seconds: Long): Int {
         val s = newSession()
         s.connect()
-        val start = System.nanoTime()
+        val start = System.currentTimeMillis() // wall time, like the flow's deadline (counts deep sleep)
         val flow = s.qrProbeFlow(seconds, object : AuthListener {
             override fun waitingForApproval(how: GuardKind, codeAlternative: GuardKind?) = out("QR session started; waiting ${seconds}s")
             override fun codeNeeded(kind: GuardKind, emailHint: String?, previousRejected: Boolean) = out("unexpected: code asked for")
@@ -144,7 +144,7 @@ class Cli {
         } catch (e: AuthFailure) {
             e.message.orEmpty()
         }
-        val secs = (System.nanoTime() - start) / 1_000_000_000
+        val secs = (System.currentTimeMillis() - start) / 1000
         return if (outcome == AuthMessages.WAITED_TOO_LONG) {
             out("auth-probe: OK, the same auth session stayed valid for ${secs}s with ${s.reconnectCount} reconnects")
             EXIT_OK

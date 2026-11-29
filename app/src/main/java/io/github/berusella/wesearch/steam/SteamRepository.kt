@@ -178,6 +178,10 @@ class SteamRepository(private val context: Context, private val tokens: TokenSto
         authJob = scope.launch {
             val s = newSession()
             var outcome: SessionState = SessionState.SignedOut("Sign-in cancelled.")
+            // Keeps polling Steam while the screen is off during the wait (the flow gives up after 15 minutes).
+            val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            val wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WeSearch:signin")
+            wake.acquire(20 * 60 * 1000L)
             try {
                 try {
                     runInterruptible { s.connect() }
@@ -235,6 +239,7 @@ class SteamRepository(private val context: Context, private val tokens: TokenSto
             } finally {
                 password.fill('\u0000')
                 authFlow = null
+                if (wake.isHeld) wake.release()
                 _session.value = outcome
                 _signingIn.value = false
             }
