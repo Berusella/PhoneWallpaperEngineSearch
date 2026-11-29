@@ -37,13 +37,13 @@ The workflow only runs on pushes and manual runs, never on pull requests, and pi
 
 3. Open WE Search. Under Storage, tap Allow all files access and turn on "Allow access to manage all files". The app writes to `Download/WE-Workshop/`, the same folder Termux uses, and needs this to replace or delete files that it didn't create itself.
 
-4. Under Steam, enter your username and password and tap Sign in. If your account uses the Steam mobile app, the app says "Approve the sign-in in the Steam app". Switch to the Steam app, approve, and come back; a notification shows that WE Search is still waiting. To type a Steam Guard code instead, select the checkbox before you sign in, or tap Use a code instead while it waits.
+4. Under Steam, enter your username and password and tap Sign in. If your account uses the Steam mobile app, the app says "Approve the sign-in in the Steam app". Switch to the Steam app, approve, and come back; a notification shows that WE Search is still waiting, and there's no hurry. To type a Steam Guard code instead, select the checkbox before you sign in, or tap Use a code instead while it waits (the same sign-in continues). If Steam doesn't accept a code, wait for the next one in the Steam app and enter it; there's no need to start again.
 
-5. Under Download, keep the item ID or enter another one, then tap Download. The files go to `Download/WE-Workshop/<id>/`. The result line shows the size and file count.
+5. Under Download, keep the item ID or enter another one, then tap Download. The files go to `Download/WE-Workshop/<id>/`. The result line shows the size and file count. A folder that already exists, for example from the web app's DepotDownloader, is fine: existing files are checked and only missing or changed parts are downloaded.
 
 Next time you open the app, it signs in with the saved token. Sign out deletes the token and its Keystore key.
 
-If something goes wrong, tap Copy log and paste the text where you need it. The log shows every step (connection, Steam Guard step, sign-in result, license count, item details, depot and manifest, progress, result) and stack traces for errors. It never contains the password, Steam Guard codes or tokens, and the account name shows as `<account>`. If the app crashed last time, the log starts with that crash.
+If something goes wrong, the last error appears in plain words above the log. Tap Copy log and paste the text where you need it. The log shows every step (connection, Steam Guard step, sign-in result, license count, item details, depot and manifest, progress, result) and stack traces for errors. It never contains the password, Steam Guard codes or tokens, and the account name shows as `<account>`. If the app crashed last time, the log starts with that crash.
 
 ## Run the CLI on the phone
 
@@ -81,7 +81,7 @@ You need Termux with `openjdk-21` (`pkg install openjdk-21`) and the GitHub CLI 
 
    Progress lines appear as files finish. The last line is `RESULT: OK <bytes> bytes, <n> files` on success or `RESULT: FAILED <reason>` otherwise.
 
-Run `--help` for all options. `anon` signs in anonymously and needs no account, so it's a quick network test.
+Run `--help` for all options. `anon` signs in anonymously and needs no account, so it's a quick network test. `auth-probe [SECONDS]` tests the Steam Guard wait without an account (see below).
 
 ## Where the CLI keeps the token
 
@@ -110,6 +110,24 @@ Termux's Java links against Android's C library, not glibc. JavaSteam decompress
 JavaSteam's `EWorkshopFileType.from(0)` returns `First` instead of `Community`, so its DepotDownloader skips ordinary Workshop items with `has unsupported file type First` and then never finishes. `WorkshopDownloader` adds `First` to the downloader's list of allowed types before it starts.
 
 DepotDownloader can also wait forever after a failed chunk, or report success after skipping a depot it can't access. `WorkshopDownloader` stops after 120 seconds without progress, counts the files on disk, and reports the skipped depot's error as the failure reason. Every command also has an overall time limit (`--timeout SECONDS`).
+
+## Waiting for Steam Guard
+
+Steam's CM servers stop serving a connection that hasn't logged on about a minute after it was opened. Tested with anonymous QR auth sessions in November 2026: WebSocket connections were closed by the server 62 to 70 seconds after connecting however often we polled, and TCP connections stayed open but requests sent after about 60 seconds got no answer. There's no heartbeat before logon (JavaSteam's `CMClient` starts it on the logon response). On top of that, JavaSteam's `WebSocketConnection` disconnects after 30 seconds without an incoming message, and its `AuthSession.pollingWaitForResult` sends nothing while it waits for a code. That's why the first phone run lost the connection while the user read the code.
+
+`CredentialsAuthFlow` (in `steam-core`, used by the app and the CLI) runs the sign-in itself instead:
+
+- It polls `PollAuthSessionStatus` at Steam's interval (5 seconds) for the whole wait, also while a code is asked for, the way Steam's own clients do. An approval in the Steam app also finishes a sign-in that asked for a code.
+- Before a request on a connection older than 45 seconds it connects again, and when a request fails because the connection is gone it reconnects. The auth session continues: Steam identifies it by client ID and request ID, not by the connection. If Steam doesn't know the session right after a reconnect, the flow starts a new one once; the password is kept in memory only until the attempt ends.
+- A wrong code is asked for again in the same session (up to five times). Results such as InvalidPassword, TwoFactorCodeMismatch, Expired, FileNotFound or RateLimitExceeded end in a plain sentence that says what to do.
+
+`we-spike.jar auth-probe 100` starts a QR sign-in that nobody scans and keeps it alive for 100 seconds this way; CI runs it on every push.
+
+## Existing download folders
+
+JavaSteam's DepotDownloader keeps its bookkeeping in `<item>/.DepotDownloader/`, under the same file names as the .NET DepotDownloader the web app uses. The cached manifests (`<depot>_<manifest>.manifest` with a `.sha` checksum) have the same format, but `depot.config` doesn't: the .NET tool writes compressed protobuf, JavaSteam expects JSON and fails every download into the folder if it can't parse it. JavaSteam can also leave its own `depot.config` empty or cut off after a crash, since it rewrites the file in place.
+
+Before each download, `DownloadBookkeeping` reads `depot.config` and every cached manifest whose checksum matches with JavaSteam's own code. If any of them can't be read, it moves the whole `.DepotDownloader/` folder to `.DepotDownloader.old/` (replacing an older backup) and logs one line. The content files stay. Without bookkeeping, DepotDownloader checks each existing file against the manifest's chunk checksums and downloads only missing or changed chunks. If a download still fails while reading the bookkeeping, it's moved aside and the download runs once more. Any other failure ends in one `RESULT: FAILED` line with a plain reason, and the stack trace goes to the log. Hidden files at the top of the item folder, such as the web app's `.we-browser.json`, are left alone and not counted.
 
 ## CLI memory use
 
