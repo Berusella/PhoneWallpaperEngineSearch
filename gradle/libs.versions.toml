@@ -2,6 +2,7 @@
 kotlin = "2.2.21"          # same Kotlin as JavaSteam 1.8.0
 javasteam = "1.8.0"
 protobuf = "4.31.1"        # same as JavaSteam 1.8.0 (runtime-only there)
+okio = "3.16.0"            # same as javasteam-depotdownloader 1.8.0 (runtime-only there)
 coroutines = "1.10.2"      # same as JavaSteam 1.8.0 (it only exposes it at runtime)
 bouncycastle = "1.83"      # JavaSteam's CryptoHelper loads BouncyCastle by reflection
 xz = "1.11"                # compileOnly in JavaSteam; needed for LZMA (VZip) chunks
@@ -25,6 +26,7 @@ androidx-test-junit = "1.3.0"
 javasteam = { module = "in.dragonbra:javasteam", version.ref = "javasteam" }
 javasteam-depotdownloader = { module = "in.dragonbra:javasteam-depotdownloader", version.ref = "javasteam" }
 protobuf-java = { module = "com.google.protobuf:protobuf-java", version.ref = "protobuf" }
+okio = { module = "com.squareup.okio:okio", version.ref = "okio" }
 kotlinx-coroutines = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 bouncycastle = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
 xz = { module = "org.tukaani:xz", version.ref = "xz" }

@@ -51,6 +51,10 @@ class SteamRepository(private val context: Context, private val tokens: TokenSto
     private val _download = MutableStateFlow<DownloadState>(DownloadState.Idle)
     val download: StateFlow<DownloadState> = _download.asStateFlow()
 
+    /** The last failure in plain words (sign-in or download), shown above the log. */
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
     /** Non-null while something must survive in the background; drives the notification. */
     val foreground: StateFlow<ForegroundStatus?> =
         combine(_session, _download) { s, d -> ForegroundStatus.from(s, d) }
@@ -250,6 +254,7 @@ class SteamRepository(private val context: Context, private val tokens: TokenSto
         val dir = itemDir(itemId)
         downloadCancelled = false
         inDownloader = false
+        _lastError.value = null
         _download.value = DownloadState.Idle.reduce(DownloadEvent.Started(itemId, dir.path))
         startService()
         downloadJob = scope.launch {
@@ -263,7 +268,10 @@ class SteamRepository(private val context: Context, private val tokens: TokenSto
                 event(DownloadEvent.Finished(false, 0, 0, null, cancelled = true))
             } catch (e: Exception) {
                 AppLog.e("Download failed", e)
-                event(DownloadEvent.Finished(false, 0, 0, "${e.javaClass.simpleName}: ${e.message}", cancelled = false))
+                val reason = WorkshopDownloader.describeFailure(e)
+                log("RESULT: FAILED $reason")
+                _lastError.value = "Download failed: $reason"
+                event(DownloadEvent.Finished(false, 0, 0, reason, cancelled = false))
             } finally {
                 if (wake.isHeld) wake.release()
                 inDownloader = false
@@ -275,6 +283,7 @@ class SteamRepository(private val context: Context, private val tokens: TokenSto
 
     private fun fail(reason: String) {
         log("RESULT: FAILED $reason")
+        _lastError.value = "Download failed: $reason"
         event(DownloadEvent.Finished(false, 0, 0, reason, cancelled = false))
     }
 
@@ -314,7 +323,7 @@ class SteamRepository(private val context: Context, private val tokens: TokenSto
         event(DownloadEvent.Stage("Downloading"))
         inDownloader = true
         val res = runInterruptible {
-            WorkshopDownloader(s) { line -> log("dl: $line") }.download(
+            WorkshopDownloader(s, out = { line -> log("dl: $line") }, onError = { msg, e -> AppLog.e(msg, e) }).download(
                 appId = app,
                 pubFileId = itemId,
                 outputDir = dir,

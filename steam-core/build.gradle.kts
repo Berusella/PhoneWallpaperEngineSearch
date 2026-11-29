@@ -23,6 +23,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines)
     // Also runtime-only in JavaSteam; SteamSession builds a PublishedFile request message.
     implementation(libs.protobuf.java)
+    // Also runtime-only there; DownloadBookkeeping passes an okio Path to DepotConfigStore.
+    implementation(libs.okio)
 
     // Pure-Java runtime needs of JavaSteam that it does not pull in itself. They work the
     // same on desktop and Android, so they live here.

@@ -28,15 +28,58 @@ import java.util.concurrent.atomic.AtomicLong
  *  - a chunk that fails to download/decompress is dropped and the downloader waits for it
  *    forever -> we stop after [stallTimeoutSec] without any progress;
  *  - ordinary Workshop items (file type 0) are skipped as "unsupported file type First"
- *    -> see [allowWorkshopFileTypeZero].
+ *    -> see [allowWorkshopFileTypeZero];
+ *  - bookkeeping in `.DepotDownloader/` it can't read (another tool's, or its own cut off by a
+ *    crash) fails every download into that folder -> see [DownloadBookkeeping].
+ *
+ * Never throws (except for cancellation of the calling thread): every failure becomes a
+ * [Result] with a one-line [Result.reason], and the exception goes to [onError] for the log.
  */
 class WorkshopDownloader(
     private val session: SteamSession,
     private val out: (String) -> Unit,
+    private val onError: (String, Throwable) -> Unit = { msg, e -> out("$msg\n${e.stackTraceToString()}") },
 ) {
     data class Result(val ok: Boolean, val files: Int, val bytes: Long, val reason: String?)
 
     fun download(
+        appId: Int,
+        pubFileId: Long,
+        outputDir: File,
+        licenses: List<License>,
+        stallTimeoutSec: Long = 120,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Float) -> Unit = {},
+    ): Result {
+        try {
+            outputDir.mkdirs()
+            DownloadBookkeeping.prepare(outputDir)?.let(out)
+        } catch (e: Exception) {
+            onError("Checking the download bookkeeping failed", e)
+            return Result(false, 0, 0, describeFailure(e))
+        }
+        var retried = false
+        while (true) {
+            try {
+                return downloadOnce(appId, pubFileId, outputDir, licenses, stallTimeoutSec, isCancelled, onProgress)
+            } catch (e: InterruptedException) {
+                throw e
+            } catch (e: Throwable) {
+                if (e is java.util.concurrent.CancellationException && isCancelled()) return Result(false, 0, 0, "cancelled")
+                onError("The download failed", e)
+                if (!retried && DownloadBookkeeping.isBookkeepingError(e)) {
+                    retried = true
+                    out(DownloadBookkeeping.moveAside(outputDir, "reading it failed (${e.javaClass.simpleName})"))
+                    out("Trying the download once more")
+                    continue
+                }
+                return Result(false, 0, 0, describeFailure(e))
+            }
+        }
+    }
+
+    /** One try; failures inside DepotDownloader come back as exceptions. */
+    private fun downloadOnce(
         appId: Int,
         pubFileId: Long,
         outputDir: File,
@@ -116,8 +159,7 @@ class WorkshopDownloader(
                         return Result(false, 0, 0, "no progress for ${idle}s$hint")
                     }
                 } catch (e: java.util.concurrent.ExecutionException) {
-                    val c = e.cause ?: e
-                    return Result(false, 0, 0, "${c.javaClass.simpleName}: ${c.message}")
+                    throw e.cause ?: e
                 }
             }
             Thread.sleep(300) // listener calls are dispatched asynchronously; let the last ones land
@@ -126,11 +168,7 @@ class WorkshopDownloader(
             LogManager.removeListener(errorCollector)
         }
 
-        // Count what is actually on disk (DepotDownloader keeps its own state in .DepotDownloader/).
-        val files = outputDir.walkTopDown()
-            .onEnter { it.name != DepotDownloader.CONFIG_DIR }
-            .filter { it.isFile }
-            .toList()
+        val files = contentFiles(outputDir)
         val bytes = files.sumOf { it.length() }
         // Retried CDN errors are logged too, so errors alone don't mean failure. But with no
         // completed depot, an error means the item was skipped (e.g. no access to the depot).
@@ -145,6 +183,25 @@ class WorkshopDownloader(
     }
 
     companion object {
+        /**
+         * What is actually on disk, without hidden entries at the top: DepotDownloader's state
+         * in .DepotDownloader/, its backup, and other tools' marker files such as .we-browser.json.
+         */
+        fun contentFiles(dir: File): List<File> = dir.walkTopDown()
+            .onEnter { it == dir || !(it.parentFile == dir && it.name.startsWith(".")) }
+            .filter { it.isFile && !(it.parentFile == dir && it.name.startsWith(".")) }
+            .toList()
+
+        /** One plain line for a failed download. */
+        fun describeFailure(e: Throwable): String = when {
+            DownloadBookkeeping.isBookkeepingError(e) ->
+                "the download bookkeeping in ${DepotDownloader.CONFIG_DIR}/ could not be read (${e.javaClass.simpleName})"
+            e is OutOfMemoryError -> "the app ran out of memory"
+            e is java.io.IOException || e.javaClass.name.startsWith("okio.") ->
+                "a file could not be read or written: ${e.message ?: e.javaClass.simpleName}"
+            else -> "${e.javaClass.simpleName}: ${e.message}"
+        }
+
         /**
          * Works around a JavaSteam 1.8.0 bug (still on master as of Dec 2025): in
          * EWorkshopFileType both First and Community have the value 0, and

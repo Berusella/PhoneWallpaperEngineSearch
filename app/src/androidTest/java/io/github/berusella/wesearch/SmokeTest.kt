@@ -14,7 +14,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import weworkshop.steam.CryptoCheck
+import weworkshop.steam.DownloadBookkeeping
 import weworkshop.steam.SteamSession
+import weworkshop.steam.WorkshopDownloader
 import weworkshop.steam.ZstdCheck
 
 /**
@@ -62,6 +64,35 @@ class SmokeTest {
             store.delete()
         }
         assertTrue(!store.exists())
+    }
+
+    /**
+     * The download pre-flight on a folder another tool left behind: content files plus a
+     * binary .DepotDownloader/depot.config (19 arbitrary bytes) that JavaSteam can't parse.
+     */
+    @Test
+    fun downloadPreflightRecoversForeignBookkeeping() {
+        val ctx = ApplicationProvider.getApplicationContext<WeApp>()
+        val dir = java.io.File(ctx.cacheDir, "smoke-item/2717470446")
+        dir.deleteRecursively()
+        java.io.File(dir, ".DepotDownloader/staging").mkdirs()
+        java.io.File(dir, ".DepotDownloader/depot.config")
+            .writeBytes(ByteArray(19) { (it * 37 + 0x91).toByte() })
+        java.io.File(dir, "video.mp4").writeBytes(ByteArray(4096) { it.toByte() })
+        java.io.File(dir, ".we-browser.json").writeText("{}")
+        try {
+            val before = DownloadBookkeeping.check(dir)
+            say("preflight check before: $before")
+            assertTrue(before is DownloadBookkeeping.Check.Unusable)
+            val line = DownloadBookkeeping.prepare(dir)
+            say("preflight: $line")
+            assertTrue(line != null && line.contains(DownloadBookkeeping.BACKUP_DIR))
+            assertEquals(DownloadBookkeeping.Check.Clean, DownloadBookkeeping.check(dir))
+            assertEquals(4096L, java.io.File(dir, "video.mp4").length())
+            assertEquals(listOf("video.mp4"), WorkshopDownloader.contentFiles(dir).map { it.name })
+        } finally {
+            dir.parentFile?.deleteRecursively()
+        }
     }
 
     @Test
