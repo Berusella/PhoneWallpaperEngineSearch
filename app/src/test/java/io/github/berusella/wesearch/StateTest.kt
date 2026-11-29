@@ -54,7 +54,7 @@ class StateTest {
     fun foregroundStatusOnlyForInteractiveWork() {
         assertNull(ForegroundStatus.from(SessionState.SignedIn(3), DownloadState.Idle))
         assertNull(ForegroundStatus.from(SessionState.Working("Connecting", interactive = false), DownloadState.Idle))
-        assertEquals("Signing in to Steam", ForegroundStatus.from(SessionState.AwaitingApproval, DownloadState.Idle)?.title)
+        assertEquals("Signing in to Steam", ForegroundStatus.from(SessionState.AwaitingApproval(CodeKind.DEVICE), DownloadState.Idle)?.title)
         assertEquals(
             "Enter the Steam Guard code",
             ForegroundStatus.from(SessionState.AwaitingCode(CodeKind.EMAIL, null, false), DownloadState.Idle)?.text,

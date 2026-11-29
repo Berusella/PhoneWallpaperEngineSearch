@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
             signIn = repo::signIn,
             submitCode = repo::submitCode,
             cancelSignIn = repo::cancelSignIn,
+            useCodeInstead = repo::useCodeInstead,
             retrySavedLogin = repo::signInWithSavedLogin,
             signOut = repo::signOut,
             openSteamApp = ::openSteamApp,
@@ -67,12 +68,16 @@ class MainActivity : ComponentActivity() {
             val session by repo.session.collectAsStateWithLifecycle()
             val download by repo.download.collectAsStateWithLifecycle()
             val lines by AppLog.lines.collectAsStateWithLifecycle()
+            val lastError by repo.lastError.collectAsStateWithLifecycle()
+            val signingIn by repo.signingIn.collectAsStateWithLifecycle()
             WeTheme {
                 MainScreen(
                     version = BuildConfig.VERSION_NAME,
                     session = session,
                     download = download,
                     logLines = lines,
+                    lastError = lastError,
+                    signingIn = signingIn,
                     storageGranted = storageGranted.value,
                     workshopRoot = workshopRoot,
                     actions = actions,

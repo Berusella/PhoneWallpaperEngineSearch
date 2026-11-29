@@ -1,7 +1,7 @@
 package io.github.berusella.wesearch
 
 import io.github.berusella.wesearch.log.JavaSteamLogFilter
-import io.github.berusella.wesearch.steam.AuthMessages
+import io.github.berusella.wesearch.steam.LogonResults
 import io.github.berusella.wesearch.steam.LoginCodec
 import io.github.berusella.wesearch.steam.SavedLogin
 import `in`.dragonbra.javasteam.enums.EResult
@@ -45,8 +45,8 @@ class LoginCodecTest {
 
     @Test
     fun authMessages() {
-        assertEquals("wrong username or password", AuthMessages.describe(EResult.InvalidPassword, "x"))
-        assertEquals("fallback", AuthMessages.describe(null, "fallback"))
-        assertTrue(EResult.TryAnotherCM in AuthMessages.TRANSIENT)
+        // The sign-in messages themselves are tested in steam-core (CredentialsAuthFlowTest).
+        assertTrue(EResult.TryAnotherCM in LogonResults.TRANSIENT)
+        assertTrue(EResult.InvalidPassword !in LogonResults.TRANSIENT)
     }
 }

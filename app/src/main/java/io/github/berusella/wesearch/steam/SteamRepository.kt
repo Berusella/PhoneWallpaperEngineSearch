@@ -5,7 +5,6 @@ import android.media.MediaScannerConnection
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import `in`.dragonbra.javasteam.enums.EResult
-import `in`.dragonbra.javasteam.steam.authentication.AuthenticationException
 import `in`.dragonbra.javasteam.steam.handlers.steamapps.License
 import io.github.berusella.wesearch.download.DownloadEvent
 import io.github.berusella.wesearch.download.DownloadState
@@ -28,7 +27,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import weworkshop.steam.AuthFailure
+import weworkshop.steam.AuthListener
+import weworkshop.steam.CredentialsAuthFlow
 import weworkshop.steam.CryptoCheck
+import weworkshop.steam.GuardKind
 import weworkshop.steam.SteamSession
 import weworkshop.steam.WorkshopDownloader
 import weworkshop.steam.ZstdCheck
@@ -55,6 +58,10 @@ class SteamRepository(private val context: Context, private val tokens: TokenSto
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    /** True from tapping Sign in until that attempt has completely finished and cleaned up. */
+    private val _signingIn = MutableStateFlow(false)
+    val signingIn: StateFlow<Boolean> = _signingIn.asStateFlow()
+
     /** Non-null while something must survive in the background; drives the notification. */
     val foreground: StateFlow<ForegroundStatus?> =
         combine(_session, _download) { s, d -> ForegroundStatus.from(s, d) }
@@ -63,7 +70,7 @@ class SteamRepository(private val context: Context, private val tokens: TokenSto
     @Volatile private var steam: SteamSession? = null
     @Volatile private var licenses: List<License> = emptyList()
     @Volatile private var authJob: Job? = null
-    @Volatile private var authenticator: UiAuthenticator? = null
+    @Volatile private var authFlow: CredentialsAuthFlow? = null
     @Volatile private var downloadJob: Job? = null
     @Volatile private var downloadCancelled = false
     @Volatile private var inDownloader = false
@@ -122,7 +129,7 @@ class SteamRepository(private val context: Context, private val tokens: TokenSto
             log("Logon result: ${r.describe}")
             if (!r.ok) {
                 s.close()
-                if (r.result in AuthMessages.TRANSIENT) {
+                if (r.result in LogonResults.TRANSIENT) {
                     _session.value = SessionState.Offline("Steam is not available right now (${r.describe}). Try again in a minute.")
                 } else {
                     tokens.delete()
@@ -149,27 +156,45 @@ class SteamRepository(private val context: Context, private val tokens: TokenSto
     }
 
     /**
-     * Password sign-in with Steam Guard. [password] is wiped when done. With [preferCode],
-     * a Steam Guard code is asked for even when approval in the Steam app is possible.
+     * Password sign-in with Steam Guard (see [CredentialsAuthFlow]). [password] is used only by
+     * this attempt and wiped when it ends, whatever the outcome. With [preferCode], a Steam
+     * Guard code is asked for even when approval in the Steam app is possible.
+     *
+     * Only one attempt runs at a time; each has its own connection, which is closed at the end,
+     * so nothing of a failed attempt can affect the next one.
      */
     fun signIn(username: String, password: CharArray, preferCode: Boolean) {
-        if (authJob?.isActive == true) return
+        synchronized(this) {
+            if (_signingIn.value || authJob?.isActive == true) {
+                password.fill('\u0000')
+                return
+            }
+            _signingIn.value = true
+        }
+        _lastError.value = null
         AppLog.redactor.addSecret(username, "account")
         _session.value = SessionState.Working("Connecting to Steam", interactive = true)
         startService()
         authJob = scope.launch {
             val s = newSession()
-            val auth = UiAuthenticator(preferCode, onPrompt = { _session.value = it }, log = ::log)
-            authenticator = auth
+            var outcome: SessionState = SessionState.SignedOut("Sign-in cancelled.")
             try {
-                runInterruptible { s.connect() }
+                try {
+                    runInterruptible { s.connect() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.e("Could not connect to Steam", e)
+                    throw AuthFailure("Could not connect to Steam. Check the internet connection and try again.", cause = e)
+                }
                 _session.value = SessionState.Working("Sending username and password", interactive = true)
                 log("Auth: starting a credentials session" + if (preferCode) " (code preferred)" else "")
-                val result = runInterruptible {
-                    s.authenticateWithCredentials(username.trim(), String(password), auth, DEVICE_NAME)
-                }
+                val flow = s.credentialsFlow(username.trim(), password, DEVICE_NAME, preferCode, uiListener)
+                authFlow = flow
+                val result = runInterruptible { flow.run() }
+                authFlow = null
                 AppLog.redactor.addSecret(result.refreshToken, "token")
-                AppLog.redactor.addSecret(result.accessToken, "token")
+                result.accessToken?.let { AppLog.redactor.addSecret(it, "token") }
                 AppLog.redactor.addSecret(result.accountName, "account")
                 log("Auth: Steam accepted the sign-in")
 
@@ -182,41 +207,81 @@ class SteamRepository(private val context: Context, private val tokens: TokenSto
                 log("Logon result: ${r.describe}")
                 if (!r.ok) {
                     s.close()
-                    _session.value = SessionState.Offline("The login was saved, but logging on failed (${r.describe}). Tap Retry.")
+                    outcome = SessionState.Offline("The login was saved, but logging on failed (${r.describe}). Tap Retry.")
+                    _lastError.value = "Logging on with the new login failed (${r.describe})."
                     return@launch
                 }
                 val lic = runInterruptible { s.awaitLicenses() }
                 log("Licenses: ${lic.size}")
                 useSession(s, lic)
-                _session.value = SessionState.SignedIn(lic.size)
+                outcome = SessionState.SignedIn(lic.size)
             } catch (e: CancellationException) {
                 s.close()
                 log("Sign-in cancelled")
-                _session.value = SessionState.SignedOut("Sign-in cancelled.")
-            } catch (e: AuthenticationException) {
+            } catch (e: InterruptedException) {
                 s.close()
-                log("Sign-in failed: ${e.message}")
-                _session.value = SessionState.SignedOut("Sign-in failed: ${AuthMessages.describe(e.result, e.message)}")
+                log("Sign-in cancelled")
+            } catch (e: AuthFailure) {
+                s.close()
+                AppLog.e("Sign-in failed: ${e.message}" + (e.result?.let { " ($it)" } ?: ""), e.cause ?: e)
+                outcome = SessionState.SignedOut(e.message)
+                _lastError.value = "Sign-in failed: ${e.message}"
             } catch (e: Exception) {
                 s.close()
                 AppLog.e("Sign-in failed", e)
-                _session.value = SessionState.SignedOut("Sign-in failed: ${e.javaClass.simpleName}: ${e.message}")
+                val msg = "Something went wrong while signing in (${e.javaClass.simpleName}). Try again; if it keeps failing, copy the log."
+                outcome = SessionState.SignedOut(msg)
+                _lastError.value = "Sign-in failed: $msg"
             } finally {
                 password.fill('\u0000')
-                authenticator = null
+                authFlow = null
+                _session.value = outcome
+                _signingIn.value = false
             }
         }
     }
 
+    /** Turns the sign-in's prompts into screen states. Called on the sign-in thread. */
+    private val uiListener = object : AuthListener {
+        override fun waitingForApproval(how: GuardKind, codeAlternative: GuardKind?) {
+            _session.value = SessionState.AwaitingApproval(codeAlternative?.let { codeKindOf(it) }, emailLink = how == GuardKind.EMAIL_LINK)
+        }
+
+        override fun codeNeeded(kind: GuardKind, emailHint: String?, previousRejected: Boolean) {
+            _session.value = SessionState.AwaitingCode(codeKindOf(kind), emailHint, previousRejected)
+        }
+
+        override fun checkingCode() {
+            _session.value = SessionState.Working("Checking the code", interactive = true)
+        }
+
+        // Steam drops connections that are not signed in after about a minute; the flow
+        // reconnects and continues. The screen keeps showing the prompt.
+        override fun reconnecting() {}
+
+        override fun log(line: String) = this@SteamRepository.log(line)
+    }
+
+    private fun codeKindOf(k: GuardKind) = if (k == GuardKind.EMAIL_CODE) CodeKind.EMAIL else CodeKind.DEVICE
+
     fun submitCode(code: String) {
         if (code.isBlank()) return
-        if (authenticator?.submit(code) == true) {
+        if (authFlow?.submitCode(code) == true) {
             _session.value = SessionState.Working("Checking the code", interactive = true)
         }
     }
 
+    /** While waiting for approval: show the code field instead. The same sign-in keeps running. */
+    fun useCodeInstead() {
+        val s = _session.value
+        if (s is SessionState.AwaitingApproval && s.codeKind != null) {
+            log("Steam Guard: switching to a code (the same sign-in continues)")
+            _session.value = SessionState.AwaitingCode(s.codeKind, null, previousWrong = false)
+        }
+    }
+
     fun cancelSignIn() {
-        authenticator?.cancel()
+        authFlow?.cancel()
         authJob?.cancel()
     }
 

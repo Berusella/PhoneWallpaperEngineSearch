@@ -60,6 +60,7 @@ class ScreenActions(
     val signIn: (username: String, password: CharArray, preferCode: Boolean) -> Unit,
     val submitCode: (String) -> Unit,
     val cancelSignIn: () -> Unit,
+    val useCodeInstead: () -> Unit,
     val retrySavedLogin: () -> Unit,
     val signOut: () -> Unit,
     val openSteamApp: () -> Unit,
@@ -77,6 +78,8 @@ fun MainScreen(
     session: SessionState,
     download: DownloadState,
     logLines: List<String>,
+    lastError: String?,
+    signingIn: Boolean,
     storageGranted: Boolean,
     workshopRoot: String,
     actions: ScreenActions,
@@ -114,11 +117,8 @@ fun MainScreen(
                 username = username, onUsername = { username = it },
                 password = password, onPassword = { password = it },
                 preferCode = preferCode, onPreferCode = { preferCode = it },
+                signingIn = signingIn,
                 actions = actions,
-                onUseCodeInstead = {
-                    preferCode = true
-                    actions.cancelSignIn()
-                },
             )
         }
         Hairline()
@@ -152,6 +152,7 @@ fun MainScreen(
         }
         Hairline()
 
+        lastError?.let { Notice(it) }
         LogSection(logLines, actions)
     }
 }
@@ -162,8 +163,8 @@ private fun SteamSection(
     username: String, onUsername: (String) -> Unit,
     password: String, onPassword: (String) -> Unit,
     preferCode: Boolean, onPreferCode: (Boolean) -> Unit,
+    signingIn: Boolean,
     actions: ScreenActions,
-    onUseCodeInstead: () -> Unit,
 ) {
     when (session) {
         is SessionState.SignedOut -> {
@@ -190,7 +191,7 @@ private fun SteamSection(
             }
             PrimaryButton(
                 "Sign in",
-                enabled = username.isNotBlank() && password.isNotEmpty(),
+                enabled = !signingIn && username.isNotBlank() && password.isNotEmpty(),
                 onClick = { actions.signIn(username, password.toCharArray(), preferCode) },
             )
             Text(
@@ -205,17 +206,26 @@ private fun SteamSection(
             if (session.interactive) TextButton(onClick = actions.cancelSignIn) { Text("Cancel") }
         }
 
-        SessionState.AwaitingApproval -> {
-            Text("Approve the sign-in in the Steam app", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "Open the Steam app on this phone, approve the request, then come back here. " +
-                    "The app keeps waiting in the background; a notification shows it is still running.",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Busy("Waiting for approval")
-            PrimaryButton("Open Steam app", onClick = actions.openSteamApp)
+        is SessionState.AwaitingApproval -> {
+            if (session.emailLink) {
+                Text("Allow the sign-in from Steam's email", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Steam sent you an email. Open the link in it to allow this sign-in, then come back here.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Busy("Waiting for confirmation")
+            } else {
+                Text("Approve the sign-in in the Steam app", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Open the Steam app on this phone, approve the request, then come back here. " +
+                        "Take your time: the app keeps waiting in the background, and a notification shows it is still running.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Busy("Waiting for approval")
+                PrimaryButton("Open Steam app", onClick = actions.openSteamApp)
+            }
             Row {
-                TextButton(onClick = onUseCodeInstead) { Text("Use a code instead") }
+                if (session.codeKind != null) TextButton(onClick = actions.useCodeInstead) { Text("Use a code instead") }
                 TextButton(onClick = actions.cancelSignIn) { Text("Cancel") }
             }
         }
@@ -228,7 +238,12 @@ private fun SteamSection(
                     (session.emailHint?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "") + "."
             }
             Text(what, style = MaterialTheme.typography.bodyMedium)
-            if (session.previousWrong) Notice("That code was not accepted. Try again.")
+            if (session.previousWrong) {
+                Notice(
+                    if (session.kind == CodeKind.EMAIL) "That code was not accepted. Use the code from the newest email from Steam."
+                    else "That code was not accepted. Wait for a new code in the Steam app and try again.",
+                )
+            }
             OutlinedTextField(
                 value = code, onValueChange = { code = it.trim().take(12) },
                 label = { Text("Steam Guard code") }, singleLine = true,

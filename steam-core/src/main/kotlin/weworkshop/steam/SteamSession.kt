@@ -1,9 +1,11 @@
 package weworkshop.steam
 
 import `in`.dragonbra.javasteam.enums.EResult
-import `in`.dragonbra.javasteam.steam.authentication.AuthPollResult
+import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesAuthSteamclient.EAuthSessionGuardType
+import `in`.dragonbra.javasteam.steam.authentication.AuthSession
 import `in`.dragonbra.javasteam.steam.authentication.AuthSessionDetails
-import `in`.dragonbra.javasteam.steam.authentication.IAuthenticator
+import `in`.dragonbra.javasteam.steam.authentication.AuthenticationException
+import `in`.dragonbra.javasteam.steam.authentication.CredentialsAuthSession
 import `in`.dragonbra.javasteam.steam.handlers.steamapps.License
 import `in`.dragonbra.javasteam.steam.handlers.steamapps.callback.LicenseListCallback
 import `in`.dragonbra.javasteam.steam.handlers.steamuser.LogOnDetails
@@ -13,6 +15,7 @@ import `in`.dragonbra.javasteam.steam.handlers.steamuser.callback.LoggedOnCallba
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfileSteamclient.CPublishedFile_GetDetails_Request
 import `in`.dragonbra.javasteam.rpc.service.PublishedFile
 import `in`.dragonbra.javasteam.steam.handlers.steamunifiedmessages.SteamUnifiedMessages
+import `in`.dragonbra.javasteam.steam.steamclient.AsyncJobFailedException
 import `in`.dragonbra.javasteam.steam.steamclient.SteamClient
 import `in`.dragonbra.javasteam.steam.steamclient.callbackmgr.CallbackManager
 import `in`.dragonbra.javasteam.steam.steamclient.callbacks.ConnectedCallback
@@ -60,14 +63,18 @@ class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
     private val manager = CallbackManager(client)
     private val steamUser: SteamUser = requireNotNull(client.getHandler(SteamUser::class.java))
 
-    private val connected = CompletableFuture<Unit>()
-    private val disconnected = CompletableFuture<Boolean>()
-    private val loggedOn = CompletableFuture<LoggedOnCallback>()
-    private val licenses = CompletableFuture<List<License>>()
+    // Replaced by reconnect(); callbacks always complete the current ones.
+    @Volatile private var connected = CompletableFuture<Unit>()
+    @Volatile private var disconnected = CompletableFuture<Boolean>()
+    @Volatile private var loggedOn = CompletableFuture<LoggedOnCallback>()
+    @Volatile private var licenses = CompletableFuture<List<License>>()
 
     @Volatile private var pumping = true
-    // The auth step in progress, so close() can cancel it from another thread.
+    // The auth request in progress and the running sign-in, so close() can cancel them from another thread.
     @Volatile private var pendingAuth: CompletableFuture<*>? = null
+    @Volatile private var activeFlow: CredentialsAuthFlow? = null
+    @Volatile private var closing = false
+    @Volatile private var connectedAtNanos = 0L
     private val subscriptions = mutableListOf<Closeable>()
     private val pumpThread = Thread({
         while (pumping) {
@@ -80,9 +87,13 @@ class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
     }, "steam-callbacks").apply { isDaemon = true }
 
     init {
-        subscriptions += manager.subscribe(ConnectedCallback::class.java) { connected.complete(Unit) }
+        subscriptions += manager.subscribe(ConnectedCallback::class.java) {
+            connectedAtNanos = System.nanoTime()
+            connected.complete(Unit)
+        }
         subscriptions += manager.subscribe(DisconnectedCallback::class.java) { cb ->
             // Unblock anyone still waiting for a step that can no longer happen.
+            log("disconnected from Steam" + if (cb.isUserInitiated) "" else " (not by us)")
             val gone = IOException("disconnected from Steam")
             connected.completeExceptionally(gone)
             loggedOn.completeExceptionally(gone)
@@ -115,7 +126,7 @@ class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
     }
 
     /**
-     * Logs on with a refresh token saved from an earlier [authenticateWithCredentials].
+     * Logs on with a refresh token saved from an earlier [credentialsFlow].
      * No password and no Steam Guard prompt are involved.
      */
     fun logOnWithRefreshToken(
@@ -124,6 +135,8 @@ class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
         timeoutSec: Long = 30,
         loginId: Int = LOGIN_ID,
     ): LogOnOutcome {
+        // After a long Steam Guard wait the connection may be too old to be served (see below).
+        if (connectionAgeSec() > LOGON_MAX_AGE_SEC) reconnect()
         val details = LogOnDetails(
             username = accountName,
             accessToken = refreshToken, // JavaSteam calls it accessToken, but it takes the refresh token
@@ -136,37 +149,175 @@ class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
         return awaitLogOn(timeoutSec)
     }
 
+    /** Seconds since the current connection was established. */
+    fun connectionAgeSec(): Long = (System.nanoTime() - connectedAtNanos) / 1_000_000_000
+
     /**
-     * Runs Steam's modern credential auth flow (IAuthenticationService). Steam Guard is
-     * handled by [authenticator]: JavaSteam asks it first whether to wait for approval in the
-     * Steam mobile app, otherwise for an app (TOTP) or email code.
-     *
-     * Returns the account name and refresh token. Does not log on; call
-     * [logOnWithRefreshToken] with the result to do that.
-     *
-     * Blocks until the user has confirmed or the auth session fails. The caller applies the
-     * overall time limit. [close] from another thread cancels the wait (CancellationException).
+     * Steam's CM servers stop serving a connection that has not logged on about 60 s after it
+     * was opened: in tests (anonymous QR auth sessions, Nov 2026) WebSocket connections were
+     * closed by the server 62-70 s after connecting, however often we polled, and TCP
+     * connections stayed open but requests sent after ~60 s got no answer. So before each auth
+     * request on an older connection we connect again; the auth session itself lives on.
      */
-    fun authenticateWithCredentials(
+    private fun refreshIfOld() {
+        if (client.isConnected && connectionAgeSec() < AUTH_MAX_AGE_SEC) return
+        log("auth: opening a fresh connection (Steam serves connections that are not signed in for about a minute)")
+        try {
+            reconnect()
+        } catch (e: Exception) {
+            throw ConnectionLostException("reconnecting failed: ${e.message}", e)
+        }
+    }
+
+    /**
+     * Drops the connection if there still is one and connects again, on the same SteamClient,
+     * so a credentials auth session begun earlier can be continued. Only for use before logon.
+     */
+    fun reconnect(timeoutSec: Long = 30) {
+        log("reconnecting to Steam...")
+        reconnectCount++
+        if (client.isConnected) {
+            client.disconnect()
+            try {
+                disconnected.get(5, TimeUnit.SECONDS)
+            } catch (_: Exception) {
+                // connect() below drops the old connection anyway
+            }
+        }
+        connected = CompletableFuture()
+        disconnected = CompletableFuture()
+        loggedOn = CompletableFuture()
+        licenses = CompletableFuture()
+        connect(timeoutSec)
+    }
+
+    /**
+     * Creates the sign-in for [username] and [password] with Steam's modern credentials auth
+     * (IAuthenticationService); see [CredentialsAuthFlow] for how it waits for Steam Guard.
+     * Call run() on the result (blocking) and submitCode() from the UI. The flow does not log
+     * on; call [logOnWithRefreshToken] with its tokens.
+     *
+     * [password] is copied only into the String JavaSteam needs for encrypting it, which is
+     * dropped when the flow ends (AuthBackend.release); the caller wipes the array.
+     */
+    fun credentialsFlow(
         username: String,
-        password: String,
-        authenticator: IAuthenticator,
+        password: CharArray,
         deviceName: String,
-    ): AuthPollResult {
+        preferCode: Boolean,
+        listener: AuthListener,
+    ): CredentialsAuthFlow {
         val details = AuthSessionDetails().apply {
             this.username = username
-            this.password = password
+            this.password = String(password)
             this.persistentSession = true // long-lived refresh token, like "remember me"
             this.deviceFriendlyName = deviceName
-            this.authenticator = authenticator
+            this.authenticator = null // we drive Steam Guard ourselves
         }
+        val backend = SessionBackend(
+            beginWhat = "start the sign-in",
+            onRelease = { details.password = null }, // the attempt is over; don't keep the password around
+        ) { client.authentication.beginAuthSessionViaCredentials(details).thenApply<AuthSession> { it } }
+        return CredentialsAuthFlow(backend, listener, preferCode).also { activeFlow = it }
+    }
+
+    /**
+     * Account-free test of the waiting machinery: begins a QR auth session (nobody scans it)
+     * and runs the same flow on it, polling and reconnecting, until [seconds] have passed. It
+     * then ends with [AuthMessages.WAITED_TOO_LONG]; any other outcome means the wait broke.
+     */
+    fun qrProbeFlow(seconds: Long, listener: AuthListener): CredentialsAuthFlow {
+        val details = AuthSessionDetails().apply { deviceFriendlyName = "connection test" }
+        val backend = SessionBackend("start a QR session", onRelease = {}) {
+            client.authentication.beginAuthSessionViaQR(details).thenApply<AuthSession> { it }
+        }
+        return CredentialsAuthFlow(backend, listener, preferCode = false, maxWaitMillis = seconds * 1000)
+            .also { activeFlow = it }
+    }
+
+    /** Number of reconnects so far (for tests and the log). */
+    @Volatile var reconnectCount = 0
+        private set
+
+    /** [AuthBackend] on one JavaSteam auth session, begun by [start]. */
+    private inner class SessionBackend(
+        private val beginWhat: String,
+        private val onRelease: () -> Unit,
+        private val start: () -> CompletableFuture<AuthSession>,
+    ) : AuthBackend {
+        private var session: AuthSession? = null
+
+        override fun begin(): BegunAuth {
+            refreshIfOld()
+            val s = authCall(beginWhat) { start() }
+            session = s
+            val confirmations = s.allowedConfirmations
+            return BegunAuth(
+                guards = confirmations.map { guardKindOf(it.confirmationType) },
+                emailHint = confirmations.firstOrNull {
+                    it.confirmationType == EAuthSessionGuardType.k_EAuthSessionGuardType_EmailCode
+                }?.associatedMessage,
+                pollIntervalSec = s.pollingInterval,
+            )
+        }
+
+        override fun poll(): AuthTokens? {
+            val s = checkNotNull(session) { "no auth session" }
+            refreshIfOld()
+            val r = authCall("check the sign-in") { s.pollAuthSessionStatus() } ?: return null
+            return AuthTokens(r.accountName, r.refreshToken, r.accessToken)
+        }
+
+        override fun sendCode(code: String, kind: GuardKind) {
+            val s = checkNotNull(session as? CredentialsAuthSession) { "no credentials auth session" }
+            val type = when (kind) {
+                GuardKind.EMAIL_CODE -> EAuthSessionGuardType.k_EAuthSessionGuardType_EmailCode
+                else -> EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceCode
+            }
+            refreshIfOld()
+            // JavaSteam treats DuplicateRequest (already confirmed) as success too.
+            authCall("send the Steam Guard code") { s.sendSteamGuardCode(code, type) }
+        }
+
+        override fun reconnect() = this@SteamSession.reconnect()
+
+        override fun release() {
+            session = null
+            onRelease()
+            activeFlow = null
+        }
+    }
+
+    /**
+     * Runs one auth request and translates its failure: a result from Steam becomes
+     * [AuthStepException]; no connection, a failed job or no answer within [timeoutSec]
+     * becomes [ConnectionLostException], which the flow answers by reconnecting.
+     */
+    private fun <T> authCall(what: String, timeoutSec: Long = 20, start: () -> CompletableFuture<T>): T {
+        if (!client.isConnected) throw ConnectionLostException("not connected when trying to $what")
+        val f = start()
+        pendingAuth = f
         try {
-            val begin = client.authentication.beginAuthSessionViaCredentials(details)
-            pendingAuth = begin
-            val session = unwrap { begin.get() }
-            val poll = session.pollingWaitForResult()
-            pendingAuth = poll
-            return unwrap { poll.get() }
+            return f.get(timeoutSec, TimeUnit.SECONDS)
+        } catch (e: java.util.concurrent.TimeoutException) {
+            f.cancel(true)
+            throw ConnectionLostException("no answer from Steam within ${timeoutSec}s when trying to $what")
+        } catch (e: java.util.concurrent.CancellationException) {
+            // On a disconnect JavaSteam cancels every pending request (AsyncJobManager.cancelPendingJobs).
+            if (closing || Thread.currentThread().isInterrupted) throw e
+            throw ConnectionLostException("request to $what was dropped" + if (client.isConnected) "" else " (disconnected)", e)
+        } catch (e: ExecutionException) {
+            val c = e.cause ?: e
+            val r = (c as? AuthenticationException)?.result
+            when {
+                r != null -> throw AuthStepException(r, "Steam refused to $what")
+                c is AuthenticationException -> throw AuthFailure(AuthMessages.describe(null), null, c)
+                c is AsyncJobFailedException || c is IOException || c is java.util.concurrent.CancellationException ->
+                    throw ConnectionLostException(
+                        "request to $what failed" + if (client.isConnected) " (no valid answer)" else " (disconnected)", c,
+                    )
+                else -> throw c
+            }
         } finally {
             pendingAuth = null
         }
@@ -208,6 +359,8 @@ class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
 
     /** Logs off and disconnects, waiting a few seconds for the disconnect to be acknowledged. */
     override fun close() {
+        closing = true
+        activeFlow?.cancel()
         pendingAuth?.cancel(true)
         try {
             if (client.isConnected) {
@@ -231,17 +384,23 @@ class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
     companion object {
         const val LOGIN_ID = 0x57450001
 
+        /** See [refreshIfOld]. */
+        const val AUTH_MAX_AGE_SEC = 45L
+        const val LOGON_MAX_AGE_SEC = 30L
+
+        fun guardKindOf(t: EAuthSessionGuardType): GuardKind = when (t) {
+            EAuthSessionGuardType.k_EAuthSessionGuardType_None -> GuardKind.NONE
+            EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceConfirmation -> GuardKind.APPROVE_IN_APP
+            EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceCode -> GuardKind.APP_CODE
+            EAuthSessionGuardType.k_EAuthSessionGuardType_EmailCode -> GuardKind.EMAIL_CODE
+            EAuthSessionGuardType.k_EAuthSessionGuardType_EmailConfirmation -> GuardKind.EMAIL_LINK
+            else -> GuardKind.OTHER
+        }
+
         private fun <T> await(f: CompletableFuture<T>, timeoutSec: Long, what: String): T = try {
             f.get(timeoutSec, TimeUnit.SECONDS)
         } catch (e: java.util.concurrent.TimeoutException) {
             throw IOException("timed out after ${timeoutSec}s waiting to $what")
-        } catch (e: ExecutionException) {
-            throw e.cause ?: e
-        }
-
-        /** CompletableFuture.get() wraps the real error; hand the original to the caller. */
-        private fun <T> unwrap(block: () -> T): T = try {
-            block()
         } catch (e: ExecutionException) {
             throw e.cause ?: e
         }

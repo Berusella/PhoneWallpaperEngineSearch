@@ -1,9 +1,12 @@
 package weworkshop.cli
 
 import `in`.dragonbra.javasteam.enums.EResult
-import `in`.dragonbra.javasteam.steam.authentication.AuthenticationException
 import `in`.dragonbra.javasteam.util.log.LogListener
 import `in`.dragonbra.javasteam.util.log.LogManager
+import weworkshop.steam.AuthFailure
+import weworkshop.steam.AuthListener
+import weworkshop.steam.AuthMessages
+import weworkshop.steam.GuardKind
 import weworkshop.steam.LogOnOutcome
 import weworkshop.steam.SteamSession
 import weworkshop.steam.WorkshopDownloader
@@ -36,6 +39,9 @@ private val HELP = """
                                 (--anonymous: test the request path without an account;
                                 Steam will refuse Wallpaper Engine content.)
       anon                      Log on anonymously (connectivity test, no account needed).
+      auth-probe [SECONDS]      Test waiting for Steam Guard without an account: start a QR
+                                sign-in nobody scans and keep it alive for SECONDS (default
+                                150), reconnecting as needed. Exit 0 if it stayed valid.
       --help                    Show this text.
 
     Saved login: ${'$'}WE_SPIKE_HOME/login.properties, default ~/.local/share/we-spike/
@@ -80,7 +86,8 @@ class Cli {
 
         installLogListener()
         installShutdownHook()
-        val defaultTimeout = when (command) { "login" -> 600L; "download" -> 3600L; else -> 90L }
+        val probeSeconds = if (command == "auth-probe") args.firstOrNull()?.toLongOrNull() ?: 150L else 0L
+        val defaultTimeout = when (command) { "login" -> 1200L; "download" -> 3600L; "auth-probe" -> probeSeconds + 120; else -> 90L }
         startWatchdog(timeoutSec ?: defaultTimeout)
 
         return try {
@@ -89,6 +96,7 @@ class Cli {
                 "whoami" -> if (args.isEmpty()) whoami() else usage("whoami takes no arguments")
                 "login" -> login(args)
                 "download" -> download(args)
+                "auth-probe" -> if (args.size <= 1 && probeSeconds in 1..3600) authProbe(probeSeconds) else usage("auth-probe takes SECONDS (1-3600)")
                 else -> usage("unknown command '$command'")
             }
         } catch (e: Exception) {
@@ -117,6 +125,33 @@ class Cli {
         out("anonymous logon: ${r.describe}, steamid ${r.steamId}, ${ms} ms")
         printMemory()
         return if (r.ok) EXIT_OK else EXIT_FAIL
+    }
+
+    private fun authProbe(seconds: Long): Int {
+        val s = newSession()
+        s.connect()
+        val start = System.nanoTime()
+        val flow = s.qrProbeFlow(seconds, object : AuthListener {
+            override fun waitingForApproval(how: GuardKind, codeAlternative: GuardKind?) = out("QR session started; waiting ${seconds}s")
+            override fun codeNeeded(kind: GuardKind, emailHint: String?, previousRejected: Boolean) = out("unexpected: code asked for")
+            override fun checkingCode() {}
+            override fun reconnecting() = out("connection lost; reconnecting")
+            override fun log(line: String) = out(line)
+        })
+        val outcome = try {
+            flow.run()
+            "unexpected: the QR session was confirmed"
+        } catch (e: AuthFailure) {
+            e.message.orEmpty()
+        }
+        val secs = (System.nanoTime() - start) / 1_000_000_000
+        return if (outcome == AuthMessages.WAITED_TOO_LONG) {
+            out("auth-probe: OK, the same auth session stayed valid for ${secs}s with ${s.reconnectCount} reconnects")
+            EXIT_OK
+        } else {
+            out("auth-probe: FAILED after ${secs}s: $outcome")
+            EXIT_FAIL
+        }
     }
 
     private fun whoami(): Int {
@@ -151,14 +186,18 @@ class Cli {
         val result = try {
             s.connect()
             out("signing in...")
-            s.authenticateWithCredentials(
+            val listener = ConsoleAuthListener(console)
+            val flow = s.credentialsFlow(
                 username = username,
-                password = String(password),
-                authenticator = ConsoleAuthenticator(console, preferCode),
+                password = password,
                 deviceName = "WE Workshop prototype (Termux)",
+                preferCode = preferCode,
+                listener = listener,
             )
-        } catch (e: AuthenticationException) {
-            err("login failed: ${e.message}") // the message already includes the EResult
+            listener.flow = flow
+            flow.run()
+        } catch (e: AuthFailure) {
+            err("login failed: ${e.message}" + (e.result?.let { " ($it)" } ?: ""))
             return EXIT_FAIL
         } finally {
             password.fill('\u0000')

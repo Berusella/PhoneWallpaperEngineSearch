@@ -49,6 +49,14 @@ jobs:
           set -e
           test "$code" -eq 2
 
+      # Bug from the first phone run: Steam drops a connection that is not signed in after
+      # about a minute, which broke Steam Guard waits. This keeps an (anonymous, unscanned)
+      # QR auth session alive across reconnects for 100 s; no account is involved.
+      - name: Steam Guard wait test (network, no account)
+        env:
+          WE_SPIKE_HOME: ${{ runner.temp }}/we-spike-empty
+        run: java -jar cli/build/libs/we-spike.jar auth-probe 100
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: we-spike-jar
