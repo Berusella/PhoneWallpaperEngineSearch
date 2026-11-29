@@ -30,4 +30,6 @@ dependencies {
     // zstd-jni is NOT added here: it ships native code, as a jar on desktop and an AAR on
     // Android, so each front end (cli, later app) adds the right flavour.
     compileOnly(libs.zstd.jni)
+
+    testImplementation(libs.junit)
 }

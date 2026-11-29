@@ -42,6 +42,8 @@ class WorkshopDownloader(
         outputDir: File,
         licenses: List<License>,
         stallTimeoutSec: Long = 120,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Float) -> Unit = {},
     ): Result {
         val done = CompletableFuture<Unit>()
         val errors = java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -70,10 +72,12 @@ class WorkshopDownloader(
             override fun onFileCompleted(depotId: Int, fileName: String, depotPercentComplete: Float) {
                 tick()
                 filesReported.incrementAndGet()
+                onProgress(depotPercentComplete)
                 out("file  %5.1f%%  %s".format(depotPercentComplete * 100, File(fileName).relativeToOrSelf(outputDir)))
             }
             override fun onChunkCompleted(depotId: Int, depotPercentComplete: Float, compressedBytes: Long, uncompressedBytes: Long) {
                 tick()
+                onProgress(depotPercentComplete)
                 val now = System.currentTimeMillis()
                 val last = lastChunkLine.get()
                 if (now - last >= 2000 && lastChunkLine.compareAndSet(last, now)) { // max one line per 2 s
@@ -105,6 +109,7 @@ class WorkshopDownloader(
                     done.get(1, TimeUnit.SECONDS)
                     break
                 } catch (_: TimeoutException) {
+                    if (isCancelled()) return Result(false, 0, 0, "cancelled")
                     val idle = (System.nanoTime() - lastProgress.get()) / 1_000_000_000
                     if (idle >= stallTimeoutSec) {
                         val hint = errors.firstOrNull()?.let { " (last error: $it)" } ?: ""

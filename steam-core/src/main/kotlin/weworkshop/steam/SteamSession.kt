@@ -10,6 +10,9 @@ import `in`.dragonbra.javasteam.steam.handlers.steamuser.LogOnDetails
 import `in`.dragonbra.javasteam.steam.handlers.steamuser.SteamUser
 import `in`.dragonbra.javasteam.steam.handlers.steamuser.callback.LoggedOffCallback
 import `in`.dragonbra.javasteam.steam.handlers.steamuser.callback.LoggedOnCallback
+import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfileSteamclient.CPublishedFile_GetDetails_Request
+import `in`.dragonbra.javasteam.rpc.service.PublishedFile
+import `in`.dragonbra.javasteam.steam.handlers.steamunifiedmessages.SteamUnifiedMessages
 import `in`.dragonbra.javasteam.steam.steamclient.SteamClient
 import `in`.dragonbra.javasteam.steam.steamclient.callbackmgr.CallbackManager
 import `in`.dragonbra.javasteam.steam.steamclient.callbacks.ConnectedCallback
@@ -28,6 +31,18 @@ data class LogOnOutcome(val result: EResult, val extendedResult: EResult?, val s
     val describe: String
         get() = result.toString() + (extendedResult?.takeIf { it != EResult.Invalid && it != result }?.let { " / $it" } ?: "")
 }
+
+/** The parts of a Workshop item's details that matter for downloading and diagnostics. */
+data class WorkshopItemInfo(
+    val result: EResult,
+    val title: String,
+    val consumerAppId: Int,
+    val fileType: Int,
+    val fileSize: Long,
+    val manifestId: Long,
+    val timeUpdated: Long,
+    val banned: Boolean,
+)
 
 /**
  * One connection to a Steam CM server.
@@ -51,6 +66,8 @@ class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
     private val licenses = CompletableFuture<List<License>>()
 
     @Volatile private var pumping = true
+    // The auth step in progress, so close() can cancel it from another thread.
+    @Volatile private var pendingAuth: CompletableFuture<*>? = null
     private val subscriptions = mutableListOf<Closeable>()
     private val pumpThread = Thread({
         while (pumping) {
@@ -101,13 +118,19 @@ class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
      * Logs on with a refresh token saved from an earlier [authenticateWithCredentials].
      * No password and no Steam Guard prompt are involved.
      */
-    fun logOnWithRefreshToken(accountName: String, refreshToken: String, timeoutSec: Long = 30): LogOnOutcome {
+    fun logOnWithRefreshToken(
+        accountName: String,
+        refreshToken: String,
+        timeoutSec: Long = 30,
+        loginId: Int = LOGIN_ID,
+    ): LogOnOutcome {
         val details = LogOnDetails(
             username = accountName,
             accessToken = refreshToken, // JavaSteam calls it accessToken, but it takes the refresh token
             shouldRememberPassword = true,
             // A fixed non-zero id so we don't kick another Steam client on the same IPs.
-            loginID = LOGIN_ID,
+            // Each front end uses its own, so the CLI and the app can be signed in at once.
+            loginID = loginId,
         )
         steamUser.logOn(details)
         return awaitLogOn(timeoutSec)
@@ -122,7 +145,7 @@ class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
      * [logOnWithRefreshToken] with the result to do that.
      *
      * Blocks until the user has confirmed or the auth session fails. The caller applies the
-     * overall time limit.
+     * overall time limit. [close] from another thread cancels the wait (CancellationException).
      */
     fun authenticateWithCredentials(
         username: String,
@@ -137,8 +160,47 @@ class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
             this.deviceFriendlyName = deviceName
             this.authenticator = authenticator
         }
-        val session = unwrap { client.authentication.beginAuthSessionViaCredentials(details).get() }
-        return unwrap { session.pollingWaitForResult().get() }
+        try {
+            val begin = client.authentication.beginAuthSessionViaCredentials(details)
+            pendingAuth = begin
+            val session = unwrap { begin.get() }
+            val poll = session.pollingWaitForResult()
+            pendingAuth = poll
+            return unwrap { poll.get() }
+        } finally {
+            pendingAuth = null
+        }
+    }
+
+    /** True while connected and logged on (OK). */
+    val isLoggedOn: Boolean
+        get() = client.isConnected && !disconnected.isDone &&
+            loggedOn.isDone && !loggedOn.isCompletedExceptionally && loggedOn.getNow(null)?.result == EResult.OK
+
+    /**
+     * Asks Steam (PublishedFile.GetDetails over the CM connection, no Web API key) for one
+     * Workshop item. Returns null when Steam returns no entry for it.
+     */
+    fun getWorkshopItemInfo(appId: Int, pubFileId: Long, timeoutSec: Long = 30): WorkshopItemInfo? {
+        val unified = requireNotNull(client.getHandler(SteamUnifiedMessages::class.java))
+        val service = unified.createService(PublishedFile::class.java)
+        val request = CPublishedFile_GetDetails_Request.newBuilder()
+            .setAppid(appId)
+            .addPublishedfileids(pubFileId)
+            .build()
+        val response = await(service.getDetails(request).toFuture(), timeoutSec, "get Workshop item details")
+        if (response.result != EResult.OK) throw IOException("item details request failed: ${response.result}")
+        val d = response.body.publishedfiledetailsList.firstOrNull() ?: return null
+        return WorkshopItemInfo(
+            result = EResult.from(d.result),
+            title = d.title,
+            consumerAppId = d.consumerAppid,
+            fileType = d.fileType,
+            fileSize = d.fileSize,
+            manifestId = d.hcontentFile,
+            timeUpdated = d.timeUpdated.toLong() and 0xffffffffL,
+            banned = d.banned,
+        )
     }
 
     /** Waits for the license list Steam sends right after a non-anonymous logon. */
@@ -146,6 +208,7 @@ class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
 
     /** Logs off and disconnects, waiting a few seconds for the disconnect to be acknowledged. */
     override fun close() {
+        pendingAuth?.cancel(true)
         try {
             if (client.isConnected) {
                 if (loggedOn.isDone && !loggedOn.isCompletedExceptionally) steamUser.logOff()
