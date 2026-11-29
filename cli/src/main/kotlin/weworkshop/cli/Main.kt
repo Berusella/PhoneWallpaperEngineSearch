@@ -1,0 +1,308 @@
+package weworkshop.cli
+
+import `in`.dragonbra.javasteam.enums.EResult
+import `in`.dragonbra.javasteam.steam.authentication.AuthenticationException
+import `in`.dragonbra.javasteam.util.log.LogListener
+import `in`.dragonbra.javasteam.util.log.LogManager
+import weworkshop.steam.LogOnOutcome
+import weworkshop.steam.SteamSession
+import weworkshop.steam.WorkshopDownloader
+import weworkshop.steam.ZstdCheck
+import java.io.Console
+import java.io.File
+import kotlin.system.exitProcess
+
+const val WALLPAPER_ENGINE_APP_ID = 431960
+
+private const val EXIT_OK = 0
+private const val EXIT_FAIL = 1
+private const val EXIT_USAGE = 2 // bad arguments, or no saved login
+private const val EXIT_TOKEN_REJECTED = 3
+private const val EXIT_TIMEOUT = 124
+
+private val HELP = """
+    we-spike: prototype 1 of a Wallpaper Engine Workshop downloader (JavaSteam).
+
+    Usage: java -Xmx256m -jar we-spike.jar [--timeout SECONDS] COMMAND [ARGS]
+
+    Commands:
+      login [--code]            Sign in with username + password (typed, never shown),
+                                confirm with Steam Guard, save the refresh token.
+                                By default waits for approval in the Steam mobile app;
+                                --code asks for a Steam Guard code instead.
+      whoami                    Log on with the saved token, print account and license count.
+      download PUBFILEID DIR    Download a Wallpaper Engine (app $WALLPAPER_ENGINE_APP_ID) Workshop item
+                                into DIR using the saved token. Ends with a RESULT: line.
+                                (--anonymous: test the request path without an account;
+                                Steam will refuse Wallpaper Engine content.)
+      anon                      Log on anonymously (connectivity test, no account needed).
+      --help                    Show this text.
+
+    Saved login: ${'$'}WE_SPIKE_HOME/login.properties, default ~/.local/share/we-spike/
+    Exit codes: 0 ok, 1 failed, 2 usage or no saved login, 3 token rejected, 124 timeout.
+""".trimIndent()
+
+/** Prints a line and flushes at once, so progress shows up live even when piped. */
+@Synchronized
+fun out(line: String) {
+    println(line)
+    System.out.flush()
+}
+
+fun err(line: String) {
+    System.err.println(line)
+    System.err.flush()
+}
+
+fun main(args: Array<String>) {
+    exitProcess(Cli().run(args.toList()))
+}
+
+class Cli {
+    @Volatile private var session: SteamSession? = null
+    @Volatile private var finished = false
+    private var command = ""
+
+    fun run(argv: List<String>): Int {
+        val args = argv.toMutableList()
+        var timeoutSec: Long? = null
+        val t = args.indexOf("--timeout")
+        if (t >= 0) {
+            timeoutSec = args.getOrNull(t + 1)?.toLongOrNull()?.takeIf { it > 0 }
+                ?: return usage("--timeout needs a positive number of seconds")
+            args.removeAt(t); args.removeAt(t)
+        }
+        if (args.isEmpty() || args.any { it == "--help" || it == "-h" }) {
+            out(HELP)
+            return if (args.isEmpty()) EXIT_USAGE else EXIT_OK
+        }
+        command = args.removeAt(0)
+
+        installLogListener()
+        installShutdownHook()
+        val defaultTimeout = when (command) { "login" -> 600L; "download" -> 3600L; else -> 90L }
+        startWatchdog(timeoutSec ?: defaultTimeout)
+
+        return try {
+            when (command) {
+                "anon" -> if (args.isEmpty()) anon() else usage("anon takes no arguments")
+                "whoami" -> if (args.isEmpty()) whoami() else usage("whoami takes no arguments")
+                "login" -> login(args)
+                "download" -> download(args)
+                else -> usage("unknown command '$command'")
+            }
+        } catch (e: Exception) {
+            val msg = "${e.javaClass.simpleName}: ${e.message}"
+            if (command == "download") out("RESULT: FAILED $msg") else err("error: $msg")
+            EXIT_FAIL
+        } finally {
+            session?.close()
+            finished = true
+        }
+    }
+
+    // ---- commands ---------------------------------------------------------------------
+
+    private fun anon(): Int {
+        val dataDir = TokenStore.defaultDataDir()
+        TokenStore.ensurePrivateDir(dataDir)
+        out(NativeLibs.setUpZstd(dataDir))
+        out("zstd self-test: ${ZstdCheck.problem() ?: "OK"}")
+
+        val start = System.nanoTime()
+        val s = newSession()
+        s.connect()
+        val r = s.logOnAnonymous()
+        val ms = (System.nanoTime() - start) / 1_000_000
+        out("anonymous logon: ${r.result}${r.extendedResult?.let { " / $it" } ?: ""}, steamid ${r.steamId}, ${ms} ms")
+        printMemory()
+        return if (r.ok) EXIT_OK else EXIT_FAIL
+    }
+
+    private fun whoami(): Int {
+        val store = TokenStore(TokenStore.defaultDataDir())
+        val login = loadLoginOrExplain(store) ?: return EXIT_USAGE
+
+        val s = newSession()
+        s.connect()
+        val r = s.logOnWithRefreshToken(login.accountName, login.refreshToken)
+        if (!r.ok) return explainRejected(r, store)
+        val licenses = s.awaitLicenses()
+        out("account: ${login.accountName}")
+        out("steamid: ${r.steamId}")
+        out("licenses: ${licenses.size}")
+        return EXIT_OK
+    }
+
+    private fun login(args: List<String>): Int {
+        val preferCode = args == listOf("--code")
+        if (args.isNotEmpty() && !preferCode) return usage("login only accepts --code")
+
+        val console = interactiveConsole()
+            ?: return usage("login needs an interactive terminal (no console found); run it directly in Termux")
+
+        val username = console.readLine("Steam username: ")?.trim().orEmpty()
+        if (username.isEmpty()) return usage("no username entered")
+        val password = console.readPassword("Steam password (not shown): ") ?: CharArray(0)
+        if (password.isEmpty()) return usage("no password entered")
+
+        val store = TokenStore(TokenStore.defaultDataDir())
+        val s = newSession()
+        val result = try {
+            s.connect()
+            out("signing in...")
+            s.authenticateWithCredentials(
+                username = username,
+                password = String(password),
+                authenticator = ConsoleAuthenticator(console, preferCode),
+                deviceName = "WE Workshop prototype (Termux)",
+            )
+        } catch (e: AuthenticationException) {
+            err("login failed: ${e.message}") // the message already includes the EResult
+            return EXIT_FAIL
+        } finally {
+            password.fill('\u0000')
+        }
+
+        store.save(SavedLogin(result.accountName, result.refreshToken))
+        // Prove the saved token works the way whoami/download will use it.
+        val r = s.logOnWithRefreshToken(result.accountName, result.refreshToken)
+        if (!r.ok) {
+            err("token saved to ${store.file}, but logging on with it failed: ${r.result}")
+            return EXIT_FAIL
+        }
+        out("logged in as ${result.accountName}, token saved")
+        return EXIT_OK
+    }
+
+    private fun download(args: MutableList<String>): Int {
+        val anonymous = args.remove("--anonymous")
+        if (args.size != 2) return usage("download needs PUBFILEID and DIR")
+        val pubFileId = args[0].toLongOrNull()?.takeIf { it > 0 } ?: return usage("'${args[0]}' is not a Workshop item id")
+        val outputDir = File(args[1]).absoluteFile
+
+        val store = TokenStore(TokenStore.defaultDataDir())
+        // Check for a saved login before touching the network.
+        val login = if (anonymous) null else (loadLoginOrExplain(store) ?: return EXIT_USAGE)
+
+        TokenStore.ensurePrivateDir(store.dataDir)
+        out(NativeLibs.setUpZstd(store.dataDir))
+        ZstdCheck.problem()?.let {
+            out("RESULT: FAILED $it")
+            return EXIT_FAIL
+        }
+
+        val s = newSession()
+        s.connect()
+        val r = if (login == null) s.logOnAnonymous() else s.logOnWithRefreshToken(login.accountName, login.refreshToken)
+        if (!r.ok) {
+            val code = if (login == null) EXIT_FAIL else explainRejected(r, store)
+            out("RESULT: FAILED logon ${r.result}")
+            return code
+        }
+        val licenses = if (login == null) emptyList() else s.awaitLicenses()
+        out("logged on (${login?.accountName ?: "anonymous"}, ${licenses.size} licenses); item $pubFileId -> $outputDir")
+
+        val res = WorkshopDownloader(s, ::out).download(WALLPAPER_ENGINE_APP_ID, pubFileId, outputDir, licenses)
+        printMemory()
+        return if (res.ok) {
+            out("RESULT: OK ${res.bytes} bytes, ${res.files} files")
+            EXIT_OK
+        } else {
+            out("RESULT: FAILED ${res.reason}")
+            EXIT_FAIL
+        }
+    }
+
+    // ---- helpers ----------------------------------------------------------------------
+
+    private fun newSession(): SteamSession = SteamSession { out(it) }.also { session = it }
+
+    private fun loadLoginOrExplain(store: TokenStore): SavedLogin? {
+        if (!store.exists()) {
+            err("no saved login at ${store.file}; run 'login' first")
+            if (command == "download") out("RESULT: FAILED no saved login")
+            return null
+        }
+        return store.load() ?: run {
+            err("saved login at ${store.file} is unreadable; run 'login' again")
+            if (command == "download") out("RESULT: FAILED unreadable saved login")
+            null
+        }
+    }
+
+    private fun explainRejected(r: LogOnOutcome, store: TokenStore): Int {
+        val transient = setOf(
+            EResult.TryAnotherCM, EResult.ServiceUnavailable, EResult.Timeout, EResult.Busy,
+            EResult.NoConnection, EResult.RateLimitExceeded,
+        )
+        return if (r.result in transient) {
+            err("Steam logon failed temporarily (${r.result}); try again in a minute")
+            EXIT_FAIL
+        } else {
+            err("Steam rejected the saved token (${r.result}). ${store.file} was kept; run 'login' to replace it.")
+            EXIT_TOKEN_REJECTED
+        }
+    }
+
+    private fun usage(msg: String): Int {
+        err("error: $msg (see --help)")
+        return EXIT_USAGE
+    }
+
+    private fun printMemory() {
+        val rt = Runtime.getRuntime()
+        out("jvm heap: ${(rt.totalMemory() - rt.freeMemory()) / 1048576} MB used of ${rt.maxMemory() / 1048576} MB max")
+    }
+
+    /** System.console() can be non-null without a terminal on JDK 22+; check isTerminal there. */
+    private fun interactiveConsole(): Console? {
+        val c = System.console() ?: return null
+        return try {
+            if (Console::class.java.getMethod("isTerminal").invoke(c) as Boolean) c else null
+        } catch (_: NoSuchMethodException) {
+            c
+        }
+    }
+
+    /**
+     * JavaSteam only logs through listeners we register. We print error lines (class name and
+     * message, no stack traces) and drop debug lines entirely, so nothing verbose can reach
+     * the terminal. JavaSteam's error messages do not contain passwords or tokens.
+     */
+    private fun installLogListener() {
+        LogManager.addListener(object : LogListener {
+            override fun onLog(clazz: Class<*>, message: String?, throwable: Throwable?) {}
+            override fun onError(clazz: Class<*>, message: String?, throwable: Throwable?) {
+                val detail = throwable?.let { " (${it.javaClass.simpleName}: ${it.message})" } ?: ""
+                err("[${clazz.simpleName}] ${message?.trim() ?: ""}$detail")
+            }
+        })
+    }
+
+    /** Ctrl+C / SIGTERM: say so, then disconnect from Steam (bounded to a few seconds). */
+    private fun installShutdownHook() {
+        Runtime.getRuntime().addShutdownHook(Thread {
+            if (!finished) {
+                if (command == "download") out("RESULT: FAILED interrupted") else err("interrupted")
+                session?.close()
+            }
+        })
+    }
+
+    /** Hard upper bound on the run time, so nothing can hang forever. */
+    private fun startWatchdog(seconds: Long) {
+        Thread({
+            try {
+                Thread.sleep(seconds * 1000)
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+            if (command == "download") out("RESULT: FAILED timed out after ${seconds}s") else err("error: timed out after ${seconds}s")
+            finished = true // the shutdown hook should not print "interrupted" as well
+            Thread({ Thread.sleep(8000); Runtime.getRuntime().halt(EXIT_TIMEOUT) }).apply { isDaemon = true }.start()
+            session?.close()
+            exitProcess(EXIT_TIMEOUT)
+        }, "watchdog").apply { isDaemon = true }.start()
+    }
+}

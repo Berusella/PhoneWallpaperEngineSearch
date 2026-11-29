@@ -1,0 +1,20 @@
+[versions]
+kotlin = "2.2.21"          # same Kotlin as JavaSteam 1.8.0
+javasteam = "1.8.0"
+coroutines = "1.10.2"      # same as JavaSteam 1.8.0 (it only exposes it at runtime)
+bouncycastle = "1.83"      # JavaSteam's CryptoHelper loads BouncyCastle by reflection
+xz = "1.11"                # compileOnly in JavaSteam; needed for LZMA (VZip) chunks
+zstd = "1.5.7-6"           # compileOnly in JavaSteam; needed for zstd (VZstd) chunks
+shadow = "8.3.9"
+
+[libraries]
+javasteam = { module = "in.dragonbra:javasteam", version.ref = "javasteam" }
+javasteam-depotdownloader = { module = "in.dragonbra:javasteam-depotdownloader", version.ref = "javasteam" }
+kotlinx-coroutines = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+bouncycastle = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
+xz = { module = "org.tukaani:xz", version.ref = "xz" }
+zstd-jni = { module = "com.github.luben:zstd-jni", version.ref = "zstd" }
+
+[plugins]
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+shadow = { id = "com.gradleup.shadow", version.ref = "shadow" }

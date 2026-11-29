@@ -1,0 +1,137 @@
+package weworkshop.steam
+
+import `in`.dragonbra.javasteam.depotdownloader.DepotDownloader
+import `in`.dragonbra.javasteam.depotdownloader.IDownloadListener
+import `in`.dragonbra.javasteam.depotdownloader.data.DownloadItem
+import `in`.dragonbra.javasteam.depotdownloader.data.PubFileItem
+import `in`.dragonbra.javasteam.steam.handlers.steamapps.License
+import `in`.dragonbra.javasteam.util.log.LogListener
+import `in`.dragonbra.javasteam.util.log.LogManager
+import java.io.File
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Downloads one Workshop item with JavaSteam's DepotDownloader port.
+ *
+ * DepotDownloader 1.8.0 has a few ways to fail silently, which this class guards against
+ * (see JavaSteam javasteam-depotdownloader/.../DepotDownloader.kt):
+ *  - a depot the account can't access is skipped with only a log line, and the download
+ *    then "completes" with zero files -> we count files on disk and, if no depot
+ *    completed, report the logged error as the failure;
+ *  - an item that throws fires onDownloadFailed but never completes getCompletion()
+ *    -> we wait on our own future fed by both;
+ *  - a chunk that fails to download/decompress is dropped and the downloader waits for it
+ *    forever -> we stop after [stallTimeoutSec] without any progress.
+ */
+class WorkshopDownloader(
+    private val session: SteamSession,
+    private val out: (String) -> Unit,
+) {
+    data class Result(val ok: Boolean, val files: Int, val bytes: Long, val reason: String?)
+
+    fun download(
+        appId: Int,
+        pubFileId: Long,
+        outputDir: File,
+        licenses: List<License>,
+        stallTimeoutSec: Long = 120,
+    ): Result {
+        val done = CompletableFuture<Unit>()
+        val errors = java.util.Collections.synchronizedList(mutableListOf<String>())
+        // Listener methods run on DepotDownloader's IO threads, hence atomics.
+        val lastProgress = AtomicLong(System.nanoTime())
+        val filesReported = AtomicInteger(0)
+        val depotsCompleted = AtomicInteger(0)
+        val lastChunkLine = AtomicLong(0)
+
+        // DepotDownloader reports per-depot problems only through JavaSteam's logger (and only
+        // when constructed with debug = true). Collect its error lines; debug lines are ignored.
+        val errorCollector = object : LogListener {
+            override fun onLog(clazz: Class<*>, message: String?, throwable: Throwable?) {}
+            override fun onError(clazz: Class<*>, message: String?, throwable: Throwable?) {
+                if (clazz.name.startsWith("in.dragonbra.javasteam.depotdownloader")) {
+                    errors += listOfNotNull(message, throwable?.let { "${it.javaClass.simpleName}: ${it.message}" })
+                        .joinToString(" / ")
+                }
+            }
+        }
+
+        val listener = object : IDownloadListener {
+            private fun tick() = lastProgress.set(System.nanoTime())
+            override fun onDownloadStarted(item: DownloadItem) { tick(); out("download started") }
+            override fun onStatusUpdate(message: String) { tick(); out("status: $message") }
+            override fun onFileCompleted(depotId: Int, fileName: String, depotPercentComplete: Float) {
+                tick()
+                filesReported.incrementAndGet()
+                out("file  %5.1f%%  %s".format(depotPercentComplete * 100, File(fileName).relativeToOrSelf(outputDir)))
+            }
+            override fun onChunkCompleted(depotId: Int, depotPercentComplete: Float, compressedBytes: Long, uncompressedBytes: Long) {
+                tick()
+                val now = System.currentTimeMillis()
+                val last = lastChunkLine.get()
+                if (now - last >= 2000 && lastChunkLine.compareAndSet(last, now)) { // max one line per 2 s
+                    out("chunk %5.1f%%  %.1f MB".format(depotPercentComplete * 100, uncompressedBytes / 1048576.0))
+                }
+            }
+            override fun onDepotCompleted(depotId: Int, compressedBytes: Long, uncompressedBytes: Long) {
+                tick()
+                depotsCompleted.incrementAndGet()
+                out("depot $depotId done: $uncompressedBytes bytes ($compressedBytes compressed)")
+            }
+            override fun onDownloadCompleted(item: DownloadItem) { done.complete(Unit) }
+            override fun onDownloadFailed(item: DownloadItem, error: Throwable) { done.completeExceptionally(error) }
+        }
+
+        outputDir.mkdirs()
+        LogManager.addListener(errorCollector)
+        // Phone-friendly limits: fewer parallel 1 MB chunk buffers than the default 8/8.
+        val dd = DepotDownloader(session.client, licenses, debug = true, maxDownloads = 4, maxDecompress = 2)
+        try {
+            dd.addListener(listener)
+            dd.getCompletion().whenComplete { _, e -> if (e == null) done.complete(Unit) else done.completeExceptionally(e) }
+            dd.add(PubFileItem(appId = appId, pubFile = pubFileId, installDirectory = outputDir.absolutePath))
+            dd.finishAdding()
+
+            while (true) {
+                try {
+                    done.get(1, TimeUnit.SECONDS)
+                    break
+                } catch (_: TimeoutException) {
+                    val idle = (System.nanoTime() - lastProgress.get()) / 1_000_000_000
+                    if (idle >= stallTimeoutSec) {
+                        val hint = errors.firstOrNull()?.let { " (last error: $it)" } ?: ""
+                        return Result(false, 0, 0, "no progress for ${idle}s$hint")
+                    }
+                } catch (e: java.util.concurrent.ExecutionException) {
+                    val c = e.cause ?: e
+                    return Result(false, 0, 0, "${c.javaClass.simpleName}: ${c.message}")
+                }
+            }
+            Thread.sleep(300) // listener calls are dispatched asynchronously; let the last ones land
+        } finally {
+            dd.close()
+            LogManager.removeListener(errorCollector)
+        }
+
+        // Count what is actually on disk (DepotDownloader keeps its own state in .DepotDownloader/).
+        val files = outputDir.walkTopDown()
+            .onEnter { it.name != DepotDownloader.CONFIG_DIR }
+            .filter { it.isFile }
+            .toList()
+        val bytes = files.sumOf { it.length() }
+        // Retried CDN errors are logged too, so errors alone don't mean failure. But with no
+        // completed depot, an error means the item was skipped (e.g. no access to the depot).
+        return when {
+            files.isEmpty() -> Result(false, 0, 0, errors.firstOrNull() ?: "nothing was downloaded")
+            depotsCompleted.get() == 0 && errors.isNotEmpty() -> Result(false, files.size, bytes, errors.first())
+            else -> Result(true, files.size, bytes, null).also {
+                if (errors.isNotEmpty()) out("note: ${errors.size} error(s) were logged and recovered from")
+                if (filesReported.get() == 0) out("note: no files were written in this run (already up to date?)")
+            }
+        }
+    }
+}

@@ -1,0 +1,26 @@
+# Gradle / IDE
+.gradle/
+build/
+.kotlin/
+.idea/
+*.iml
+local.properties
+
+# CI artifacts downloaded onto the phone
+build-artifacts/
+
+# Anything that could hold a Steam login. The token file normally lives in
+# ~/.local/share/we-spike/, outside the repo; these patterns catch stray copies.
+login.properties
+we-spike/
+*.token
+*token*.txt
+refreshtoken*
+.env
+*.secret
+
+# Download output and DepotDownloader state
+downloads/
+out/
+.DepotDownloader/
+depots/
