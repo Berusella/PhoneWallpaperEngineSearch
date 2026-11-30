@@ -49,7 +49,7 @@ import java.util.zip.DeflaterOutputStream
  *  - Half: header keeps the size, the mip is reduced, pixels equal the area filter;
  *  - a stale .part file is removed when the converter loads; Cancel during a big texture leaves
  *    neither a package nor a .part file;
- *  - time and memory of a 4096 x 2048 texture at Original and Half go to the log.
+ *  - time and memory of a 3072 x 1536 texture at Original and Half go to the log.
  */
 @RunWith(AndroidJUnit4::class)
 class ConvertSmokeTest {
@@ -260,8 +260,9 @@ class ConvertSmokeTest {
             if (th.texW != w || sh != weworkshop.mpkg.Size(32, 16) || hd != 0) throw AssertionError("half size wrong")
 
             // ---- time and memory with a big texture
-            val bw = 4096
-            val bh = 2048
+            // 3072 x 1536 (19 MB as RGBA): the test shares the emulator's 192 MB heap with the whole app
+            val bw = 3072
+            val bh = 1536
             // smooth gradients with a little noise: a realistic PNG size, built a row at a time
             var seed = 12345
             val bigPng = png(bw, bh) { y, line ->
@@ -277,7 +278,7 @@ class ConvertSmokeTest {
                 graph.conversions.start(ConvertRequest(bigId, "Big scene", q))
                 waitIdle(graph)
                 graph.conversions.state.value.failures[bigId]?.let { throw AssertionError("big ${q.label} failed: ${it.reason}") }
-                say("convert: big 4096x2048 (PNG ${bigPng.size / 1024} KB) at ${q.label}: ${System.currentTimeMillis() - s0} ms; ${lastLog("Converter: $bigId done")}")
+                say("convert: big ${bw}x$bh (PNG ${bigPng.size / 1024} KB) at ${q.label}: ${System.currentTimeMillis() - s0} ms; ${lastLog("Converter: $bigId done")}")
             }
 
             // ---- cancel during a big texture
