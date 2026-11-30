@@ -24,7 +24,10 @@ enum class TagValue {
  * "group", ...) so saved states and presets stay interchangeable with the web app.
  * [tags] keys are "Group:Tag", so "Genre:Anime" and "Asset Genre:Anime" stay separate.
  * [prev] remembers what a quick toggle replaced in its group, so turning it off restores
- * it; it never affects the query.
+ * it; it never affects the query. [maxSizeMb] is the app's own addition (the web app has no
+ * size filter and ignores the key): the largest file size shown, in MB of 1,000,000 bytes
+ * (as tiles print sizes); null is Any. Steam can't filter by size, so [SizeFilter] applies it
+ * to each page as it arrives.
  */
 @Serializable
 data class FilterState(
@@ -34,6 +37,7 @@ data class FilterState(
     val match: String = "group",
     val tags: Map<String, TagValue> = emptyMap(),
     val prev: Map<String, Map<String, TagValue>> = emptyMap(),
+    val maxSizeMb: Int? = null,
 )
 
 /** A sort option of the web app's SORTS table. */
@@ -172,7 +176,8 @@ object Filters {
                 if (out.isNotEmpty()) prev[g] = out
             }
         }
-        return normalizeState(FilterState(q, sort, days, match, tags, prev))
+        val maxSizeMb = raw.maxSizeMb?.takeIf { it in SizeFilter.MIN_MB..SizeFilter.MAX_MB }
+        return normalizeState(FilterState(q, sort, days, match, tags, prev, maxSizeMb))
     }
 
     private fun known(groups: Map<String, List<WorkshopTag>>, group: String, tag: String): Boolean {
@@ -205,7 +210,7 @@ object Filters {
      */
     fun changedFromDefaults(state: FilterState): Int {
         val def = DEFAULT_STATE.tags
-        return (def.keys + state.tags.keys).count { def[it] != state.tags[it] }
+        return (def.keys + state.tags.keys).count { def[it] != state.tags[it] } + (if (state.maxSizeMb != null) 1 else 0)
     }
 
     /**
@@ -250,8 +255,15 @@ object Filters {
         return p.joinToString("&") { (k, v) -> formEncode(k) + "=" + formEncode(v) }
     }
 
-    /** Identity of a query (everything except the cursor). */
-    fun queryKey(state: FilterState): String = buildSearchParams(state, "*", PER_PAGE)
+    /**
+     * Identity of a result set (everything except the cursor): the Steam query plus the size
+     * limit, so the saved results only come back for the same search with the same limit.
+     */
+    fun queryKey(state: FilterState): String =
+        steamKey(state) + (state.maxSizeMb?.let { "&max_mb=$it" } ?: "")
+
+    /** Identity of the Steam query alone (no size limit): the page cache shares pages across limits. */
+    fun steamKey(state: FilterState): String = buildSearchParams(state, "*", PER_PAGE)
 
     /** application/x-www-form-urlencoded, as URLSearchParams.toString() writes it. */
     private fun formEncode(s: String): String = URLEncoder.encode(s, Charsets.UTF_8.name())
@@ -285,12 +297,15 @@ data class RawFilterState(
     val match: String? = null,
     val tags: Map<String, String>? = null,
     val prev: Map<String, Map<String, String>>? = null,
+    /** Missing in the web app's files and in files from before the size filter: Any. */
+    val maxSizeMb: Int? = null,
 ) {
     companion object {
         fun of(s: FilterState) = RawFilterState(
             q = s.q, sort = s.sort, days = s.days, match = s.match,
             tags = s.tags.mapValues { it.value.wire },
             prev = s.prev.mapValues { (_, m) -> m.mapValues { it.value.wire } },
+            maxSizeMb = s.maxSizeMb,
         )
 
         private val TagValue.wire get() = if (this == TagValue.INC) "inc" else "exc"

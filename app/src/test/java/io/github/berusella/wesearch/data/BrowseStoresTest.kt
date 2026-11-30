@@ -137,6 +137,48 @@ class BrowseStoresTest {
         assertEquals(emptyList<Preset>(), PresetStore(f).load())
     }
 
+    // ---- the size limit (maxSizeMb) -----------------------------------------------------------
+
+    @Test
+    fun sizeLimitRoundTripsAndOldFilesMeanAny() {
+        val f = file("filters.json")
+        FilterStore(f).save(def.copy(maxSizeMb = 250))
+        assertTrue(f.readText().contains("\"maxSizeMb\":250"))
+        assertEquals(250, FilterStore(f).load()!!.maxSizeMb)
+        // Any is not written at all, so the file keeps the web app's shape.
+        FilterStore(f).save(def)
+        assertFalse(f.readText().contains("maxSizeMb"))
+        // Files from before the size filter (versioned or the web app's bare shape): Any.
+        file("filters.json", """{"v":1,"state":{"tags":{"Genre:Anime":"exc"}}}""")
+        assertNull(FilterStore(f).load()!!.maxSizeMb)
+        file("filters.json", """{"q":"rain","tags":{"Type:Video":"inc"}}""")
+        assertNull(FilterStore(f).load()!!.maxSizeMb)
+        // Out of range: Any, the rest of the filter stays.
+        file("filters.json", """{"v":1,"state":{"q":"x","maxSizeMb":0}}""")
+        assertEquals("x", FilterStore(f).load()!!.q)
+        assertNull(FilterStore(f).load()!!.maxSizeMb)
+        file("filters.json", """{"v":1,"state":{"maxSizeMb":-5}}""")
+        assertNull(FilterStore(f).load()!!.maxSizeMb)
+    }
+
+    @Test
+    fun presetsKeepTheSizeLimitAndTheWebAppsPresetsStillLoad() {
+        val f = file("presets.json")
+        val list = listOf(
+            Preset("a", "Small phone", Filters.setTag(def, "Genre:Anime", EXC).copy(maxSizeMb = 50)),
+            Preset("b", "Custom", def.copy(maxSizeMb = 750)),
+            Preset("c", "Any size", def),
+        )
+        PresetStore(f).save(list)
+        assertTrue(f.readText().startsWith("["))
+        assertEquals(list, PresetStore(f).load())
+        // The web app's array (no maxSizeMb anywhere) loads with Any.
+        file("presets.json", """[{"id":"w1","name":"Web","state":{"q":"","sort":"top","days":"7","match":"group","tags":{"Genre:Anime":"inc"},"prev":{}}}]""")
+        val web = PresetStore(f).load()
+        assertEquals(listOf("Web"), web.map { it.name })
+        assertNull(web[0].state.maxSizeMb)
+    }
+
     // ---- settings.json ---------------------------------------------------------------------
 
     @Test

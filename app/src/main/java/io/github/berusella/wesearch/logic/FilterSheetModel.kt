@@ -135,16 +135,23 @@ class FilterDraft(private val groups: Map<String, List<WorkshopTag>>? = DEFAULT_
         _state.value = d.copy(match = match)
     }
 
-    /** Sheet "Clear all": no tags, Per group. Search text and sort stay (the bar's Clear all resets those too). */
-    fun clearAll() {
+    /** File size: at most [maxMb] MB, null for Any. Values outside [SizeFilter.MIN_MB]..[SizeFilter.MAX_MB] are ignored. */
+    fun setMaxSize(maxMb: Int?) {
         val d = _state.value ?: return
-        _state.value = d.copy(tags = emptyMap(), prev = emptyMap(), match = "group")
+        if (maxMb != null && maxMb !in SizeFilter.MIN_MB..SizeFilter.MAX_MB) return
+        _state.value = d.copy(maxSizeMb = maxMb)
     }
 
-    /** Sheet "Defaults": the default tags, Per group; search text and sort stay. */
+    /** Sheet "Clear all": no tags, Per group, any size. Search text and sort stay (the bar's Clear all resets those too). */
+    fun clearAll() {
+        val d = _state.value ?: return
+        _state.value = d.copy(tags = emptyMap(), prev = emptyMap(), match = "group", maxSizeMb = null)
+    }
+
+    /** Sheet "Defaults": the default tags, Per group, any size; search text and sort stay. */
     fun resetToDefaults() {
         val d = _state.value ?: return
-        _state.value = d.copy(tags = Filters.DEFAULT_STATE.tags, prev = emptyMap(), match = "group")
+        _state.value = d.copy(tags = Filters.DEFAULT_STATE.tags, prev = emptyMap(), match = "group", maxSizeMb = null)
     }
 
     /** Closes the sheet and returns the draft to commit (null if it was not open). */
