@@ -20,4 +20,5 @@ dependencyResolutionManagement {
 //             Kotlin so the future Android `app/` module can depend on it.
 // cli:        prototype 1, a command-line front end packaged as a fat jar for Termux.
 // app:        prototype 2, the Android app (Jetpack Compose) on top of steam-core.
-include("steam-core", "cli", "app")
+// mpkg-core: the Scene -> .mpkg converter (pure JVM Kotlin, used by app and cli).
+include("steam-core", "mpkg-core", "cli", "app")

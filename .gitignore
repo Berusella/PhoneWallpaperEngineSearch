@@ -43,3 +43,10 @@ key-alias.txt
 captures/
 emulator-logcat.txt
 emu-browse.png
+
+# Wallpaper Engine content must never land in this public repo: converted packages, scene
+# packages and textures (the converter's tests build tiny synthetic ones in memory).
+*.mpkg
+*.mpkg.part
+*.pkg
+*.tex

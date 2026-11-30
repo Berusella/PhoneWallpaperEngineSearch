@@ -62,6 +62,16 @@ private val HELP = """
                                 Author names (Player.GetPlayerLinkDetails; --friends uses
                                 persona state requests). --from-query N takes the creators of
                                 the first N popular items.
+      convert DIR OUT [OPTIONS] Convert a downloaded Scene (DIR holds scene.pkg, project.json and
+                                the preview; only read) into a .mpkg file OUT for the Wallpaper
+                                Engine Android app. No network, no account. Options:
+            --reduction N       1 (default, original size), 2 (half) or 4 (quarter)
+            --quality Q         auto, original, half or quarter instead of --reduction
+            --screen PX         the screen's long edge for --quality auto (default 2280)
+            --no-lz4            store converted textures uncompressed
+            --no-shader-patch   copy shaders unchanged
+            --keep-audio        keep sound files (dropped by default)
+            --work DIR          scratch folder (default: a temp folder)
       auth-probe [SECONDS]      Test waiting for Steam Guard without an account: start a QR
                                 sign-in nobody scans and keep it alive for SECONDS (default
                                 150), reconnecting as needed. Exit 0 if it stayed valid.
@@ -106,6 +116,8 @@ class Cli {
             return if (args.isEmpty()) EXIT_USAGE else EXIT_OK
         }
         command = args.removeAt(0)
+        // Offline file conversion: no Steam, no native libraries, no watchdog.
+        if (command == "convert") return ConvertCli.run(args)
 
         installLogListener()
         installShutdownHook()

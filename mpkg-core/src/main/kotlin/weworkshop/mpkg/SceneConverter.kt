@@ -1,0 +1,599 @@
+package weworkshop.mpkg
+
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.util.Locale
+
+/*
+ * Desktop Wallpaper Engine Scene (scene.pkg + project.json + preview) -> Android `.mpkg`.
+ *
+ * A port of the experiment's Converter.java, whose outputs for two scenes were imported into the
+ * official Android app and work. That file follows community reverse engineering (all MIT):
+ *   - ReZe20/repkg-Re  MobileTextureMaterializer.cs: which textures are decoded to RGBA, WE's size
+ *     formula, straight alpha, header sizes, LZ4 only when it pays, audio dropped
+ *   - ReZe20/repkg-Re  ShaderCompatPatcher.cs via MacroCN/we-mpkg src/shadercompat.js
+ *   - MacroCN/we-mpkg  src/pkgformat.js, src/tex.js (container and TEX layouts)
+ *   - ChEnLeo-7/WallHub2.0-For-Android  MpkgFormat.kt (entry order), WorkshopConverter.kt
+ *     (common_blur rule), StreamingSceneJson.kt ("texturereduction" in scene.json "general")
+ * It is not an official format description.
+ *
+ * Where this port deliberately differs from Converter.java (none of it touches the two proven
+ * scenes): a texture it can't parse stops the conversion instead of being copied; animated (GIF)
+ * textures are copied unchanged and never resized; the preview must be a plain file name next to
+ * project.json; the mip data is never copied into a second array (the output bytes are the same).
+ *
+ * Memory: one texture at a time. Converted entries are spooled to files in [ConvertRequest.work];
+ * the container is written at the end (to a `.part` file, renamed when complete).
+ */
+
+/** What a texture entry turns into. */
+enum class TexKind {
+    /** Embedded PNG/JPEG: decoded to raw RGBA8, reduced when asked. */
+    MATERIALIZE,
+
+    /** DXT1/3/5: copied unchanged, never reduced (as repkg-Re does). */
+    BLOCK_COMPRESSED,
+
+    /** Raw RGBA8, R8, RG88 masks and other non-embedded data: copied unchanged (the phone reads them as they are). */
+    RAW,
+
+    /** Video texture: copied unchanged. */
+    VIDEO,
+
+    /** GIF / frame-table texture: copied unchanged, never reduced. */
+    ANIMATED,
+}
+
+/** One texture as the plan found it. [size] is the largest image after the header crop (null when not decoded). */
+data class PlannedTexture(
+    val name: String,
+    val kind: TexKind,
+    val size: Size?,
+    val entryBytes: Long,
+    /** The largest embedded image's encoded bytes once LZ4 is undone (memory estimate). */
+    val payloadBytes: Long,
+    val images: Int,
+    /** A colour texture a reduction resizes (MATERIALIZE and directly under materials/). */
+    val reducible: Boolean,
+)
+
+/** What a scene folder holds, read before anything is written: the quality sheet, Auto and the admission check use it. */
+class ScenePlan(
+    val pkgVersion: String,
+    val entries: Int,
+    val pkgBytes: Long,
+    val textures: List<PlannedTexture>,
+    val audio: List<String>,
+    val hasSceneJson: Boolean,
+) {
+    /** The biggest colour texture (the one Auto and the sheet's sizes are about). */
+    val largestColour: Size? get() = textures.filter { it.reducible && it.size != null }.maxByOrNull { it.size!!.longEdge.toLong() * 100_000 + minOf(it.size.width, it.size.height) }?.size
+
+    /** [largestColour] after a reduction by [divisor]. */
+    fun largestAfter(divisor: Int): Size? = largestColour?.let { Pixels.reduce(it, divisor) }
+
+    val toMaterialize: Int get() = textures.count { it.kind == TexKind.MATERIALIZE }
+}
+
+/** A problem that stops a conversion, in plain words for the user. */
+class ConvertException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/** The user (or the app) cancelled. */
+class ConvertCancelledException : Exception("cancelled")
+
+/** Where a running conversion is, for "Converting · texture 3 of 6". */
+data class ConvertProgress(val step: Step, val index: Int = 0, val total: Int = 0) {
+    enum class Step { READING, TEXTURE, WRITING }
+
+    /** 0..1, roughly: reading 5 %, textures up to 85 %, writing the rest. */
+    val fraction: Float
+        get() = when (step) {
+            Step.READING -> 0.02f
+            Step.TEXTURE -> 0.05f + 0.8f * (if (total > 0) (index - 1).coerceAtLeast(0).toFloat() / total else 0f)
+            Step.WRITING -> 0.9f
+        }
+
+    /** "Reading the scene", "texture 3 of 6", "Writing the package". */
+    val text: String
+        get() = when (step) {
+            Step.READING -> "reading the scene"
+            Step.TEXTURE -> "texture $index of $total"
+            Step.WRITING -> "writing the package"
+        }
+}
+
+class ConvertOptions(
+    /** 1 = original size, 2 = half, 4 = quarter (colour textures only). */
+    val divisor: Int = 1,
+    /** LZ4-compress converted mips when that makes them smaller (both forms work on the phone). */
+    val lz4: Boolean = true,
+    val shaderPatch: Boolean = true,
+    /** Audio is dropped by default: Wallpaper Engine on Android is silent, and all reference tools drop it. */
+    val keepAudio: Boolean = false,
+    val magic: String = PkgFormat.MOBILE_MAGIC,
+    /** True when the decoder keeps its decoded image on the Java heap (ImageIO); Android's bitmaps live outside it. */
+    val decodedOnHeap: Boolean = false,
+) {
+    init {
+        require(divisor in setOf(1, 2, 4)) { "divisor must be 1, 2 or 4" }
+        require(magic.matches(Regex("PKGM[0-9]{4}"))) { "bad magic $magic" }
+    }
+}
+
+class ConvertResult(
+    val out: File,
+    val bytes: Long,
+    val divisor: Int,
+    /** Plain-language notes for the user ("Sound removed; ..."). */
+    val notes: List<String>,
+    /** One line per changed or dropped entry, and the shader rules that fired. */
+    val log: List<String>,
+    /** The largest colour texture as written. */
+    val largest: Size?,
+    val elapsedMs: Long,
+    val peakHeapBytes: Long,
+)
+
+/** The callbacks of one conversion. All optional. */
+interface ConvertListener {
+    fun progress(p: ConvertProgress) {}
+
+    /** Polled often; true stops the conversion with [ConvertCancelledException]. */
+    fun isCancelled(): Boolean = false
+
+    fun log(line: String) {}
+}
+
+object SceneConverter {
+    const val SCENE_PKG = "scene.pkg"
+    const val PROJECT_JSON = "project.json"
+
+    /** Dropped unless asked otherwise (WallHub2.0's list). */
+    val AUDIO_EXT = setOf("mp3", "wav", "ogg", "flac", "aac", "m4a")
+
+    private val PREVIEW = Regex("\"preview\"\\s*:\\s*\"([^\"]+)\"")
+
+    /**
+     * Which textures a reduction resizes. WallHub2.0 only reduces "official visual" textures, a
+     * file directly under materials/; repkg-Re reduces every materialized texture. Converter.java
+     * uses the intersection.
+     */
+    fun isReducible(path: String): Boolean {
+        val n = path.replace('\\', '/').lowercase(Locale.ROOT)
+        return n.startsWith("materials/") && n.indexOf('/', "materials/".length) < 0
+    }
+
+    // ---- plan -------------------------------------------------------------------------------
+
+    /**
+     * Reads [dir]'s scene.pkg (read-only) and every texture's header and embedded image size.
+     * Throws [ConvertException] for a missing or unreadable package and for a texture this code
+     * doesn't understand, so nothing is written for such an item.
+     */
+    fun plan(dir: File, decoder: ImageDecoder, checkCancelled: () -> Unit = {}): ScenePlan {
+        val pkgFile = File(dir, SCENE_PKG)
+        if (!pkgFile.isFile) throw ConvertException("scene.pkg is missing in the item folder.")
+        RandomAccessFile(pkgFile, "r").use { f ->
+            val p = try {
+                PkgFormat.read(f)
+            } catch (e: Exception) {
+                throw ConvertException("scene.pkg can't be read (${e.message ?: e.javaClass.simpleName}).", e)
+            }
+            val textures = ArrayList<PlannedTexture>()
+            val audio = ArrayList<String>()
+            var scene = false
+            for (e in p.entries) {
+                checkCancelled()
+                val ext = PkgFormat.extension(e.name)
+                if (e.name.lowercase(Locale.ROOT) == "scene.json") scene = true
+                if (ext in AUDIO_EXT) audio += e.name
+                if (ext != "tex") continue
+                val src = readEntry(f, p, e)
+                val t = parseTex(e.name, src)
+                textures += planTexture(e, src, t, decoder)
+            }
+            return ScenePlan(p.version, p.entries.size, pkgFile.length(), textures, audio, scene)
+        }
+    }
+
+    private fun readEntry(f: RandomAccessFile, p: Pkg, e: PkgEntry): ByteArray = try {
+        PkgFormat.readEntry(f, p, e)
+    } catch (x: ArithmeticException) {
+        throw ConvertException("${e.name} is too large to convert.")
+    }
+
+    private fun parseTex(name: String, src: ByteArray): TexInfo = try {
+        Tex.parse(src)
+    } catch (x: TexFormatException) {
+        throw ConvertException("The texture $name uses a format this converter doesn't know (${x.message}). Nothing was written.", x)
+    }
+
+    private fun kindOf(t: TexInfo): TexKind = when {
+        t.isVideo -> TexKind.VIDEO
+        t.isAnimated -> TexKind.ANIMATED
+        t.isPassthrough -> TexKind.MATERIALIZE
+        t.isBlockCompressed -> TexKind.BLOCK_COMPRESSED
+        else -> TexKind.RAW
+    }
+
+    private fun planTexture(e: PkgEntry, src: ByteArray, t: TexInfo, decoder: ImageDecoder): PlannedTexture {
+        val kind = kindOf(t)
+        if (kind != TexKind.MATERIALIZE) {
+            return PlannedTexture(e.name, kind, null, e.size, 0, t.images.size, reducible = false)
+        }
+        var largest: Size? = null
+        var payload = 0L
+        for (mips in t.images) {
+            if (mips.isEmpty()) throw ConvertException("The texture ${e.name} has an image without data.")
+            val m = mips[0]
+            val bytes: ByteArray
+            val off: Int
+            val len: Int
+            if (m.lz4 == 1) {
+                bytes = lz4(e.name, src, m)
+                off = 0
+                len = bytes.size
+            } else {
+                bytes = src
+                off = m.dataOff
+                len = m.dataLen
+            }
+            payload = maxOf(payload, len.toLong())
+            val b = decoder.bounds(bytes, off, len)
+                ?: throw ConvertException("The image inside ${e.name} can't be read (not a PNG or JPEG this phone decodes).")
+            val s = cropped(t, b)
+            if (largest == null || s.width.toLong() * s.height > largest.width.toLong() * largest.height) largest = s
+        }
+        return PlannedTexture(e.name, kind, largest, e.size, payload, t.images.size, reducible = isReducible(e.name))
+    }
+
+    private fun lz4(name: String, src: ByteArray, m: TexMip): ByteArray = try {
+        Lz4.decompress(src, m.dataOff, m.dataLen, m.decompressed)
+    } catch (x: Exception) {
+        throw ConvertException("The texture $name has damaged LZ4 data.", x)
+    }
+
+    /**
+     * The header crop: the decoded image becomes the header's image size when that is smaller
+     * (we-mpkg). The JPEG in a 2048 x 2048 desktop texture is often 1080 x 1920; nothing is cut then.
+     */
+    private fun cropped(t: TexInfo, decoded: Size): Size =
+        if (t.imgW > 0 && t.imgH > 0 && t.imgW <= decoded.width && t.imgH <= decoded.height &&
+            (t.imgW != decoded.width || t.imgH != decoded.height)
+        ) {
+            Size(t.imgW, t.imgH)
+        } else {
+            decoded
+        }
+
+    // ---- convert ----------------------------------------------------------------------------
+
+    /**
+     * Converts the scene in [dir] (read-only) to [out]. [work] is a scratch folder for spooled
+     * entries (emptied and removed afterwards). [plan] may come from [plan] already. Throws
+     * [ConvertException] with a plain reason, or [ConvertCancelledException]; in both cases
+     * nothing is left at [out]'s part file and an existing [out] is untouched.
+     */
+    fun convert(
+        dir: File,
+        out: File,
+        work: File,
+        opts: ConvertOptions,
+        decoder: ImageDecoder,
+        listener: ConvertListener = object : ConvertListener {},
+        plan: ScenePlan? = null,
+    ): ConvertResult {
+        val t0 = System.nanoTime()
+        val heap = HeapMeter()
+        val check = { if (listener.isCancelled()) throw ConvertCancelledException() }
+        listener.progress(ConvertProgress(ConvertProgress.Step.READING))
+        val pl = plan ?: plan(dir, decoder, check)
+        val projectFile = File(dir, PROJECT_JSON)
+        if (!projectFile.isFile) throw ConvertException("project.json is missing in the item folder.")
+        if (opts.divisor > 1 && !pl.hasSceneJson) throw ConvertException("This scene has no scene.json, so a smaller size can't be recorded. Convert at Original.")
+        work.mkdirs()
+        val spooled = ArrayList<File>()
+        try {
+            val r = convertEntries(dir, pl, work, opts, decoder, listener, check, heap, spooled)
+            listener.progress(ConvertProgress(ConvertProgress.Step.WRITING))
+            out.parentFile?.mkdirs()
+            MpkgWriter.write(r.outs, out, opts.magic, check)
+            heap.sample()
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            return ConvertResult(out, out.length(), opts.divisor, r.notes, r.log, r.largest, ms, heap.peak)
+        } finally {
+            for (f in spooled) f.delete()
+            work.listFiles()?.forEach { if (it.name.endsWith(".bin")) it.delete() }
+            work.delete()
+        }
+    }
+
+    private class Entries(val outs: List<OutEntry>, val notes: List<String>, val log: List<String>, val largest: Size?)
+
+    private class HeapMeter {
+        var peak = 0L
+        fun sample() {
+            val r = Runtime.getRuntime()
+            peak = maxOf(peak, r.totalMemory() - r.freeMemory())
+        }
+    }
+
+    private fun convertEntries(
+        dir: File,
+        pl: ScenePlan,
+        work: File,
+        opts: ConvertOptions,
+        decoder: ImageDecoder,
+        listener: ConvertListener,
+        check: () -> Unit,
+        heap: HeapMeter,
+        spooled: MutableList<File>,
+    ): Entries {
+        val pkgFile = File(dir, SCENE_PKG)
+        val outs = ArrayList<OutEntry>()
+        val log = ArrayList<String>()
+        fun note(line: String) {
+            log += line
+            listener.log(line)
+        }
+        var spool = 0
+        var texIndex = 0
+        val total = pl.toMaterialize
+        var dropped = 0
+        var shadersChanged = 0
+        var shaderEdits = 0
+        var keptCompressed = 0
+        var keptAnimated = 0
+        var keptVideo = 0
+        var keptNotReducible = 0
+        var largest: Size? = null
+        val names = HashSet<String>()
+
+        fun spoolFile(): File {
+            val f = File(work, String.format(Locale.ROOT, "%03d.bin", spool++))
+            spooled += f
+            return f
+        }
+
+        RandomAccessFile(pkgFile, "r").use { f ->
+            val p = PkgFormat.read(f)
+            note("source ${p.version} entries=${p.entries.size}")
+            for (e in p.entries) {
+                check()
+                val lower = e.name.lowercase(Locale.ROOT)
+                names += lower
+                val ext = PkgFormat.extension(e.name)
+                if (ext in AUDIO_EXT && !opts.keepAudio) {
+                    dropped++
+                    note("drop   ${e.name} (${e.size} B audio)")
+                    continue
+                }
+                var replaced: File? = null
+                when {
+                    ext == "tex" -> {
+                        val src = readEntry(f, p, e)
+                        heap.sample()
+                        val t = parseTex(e.name, src)
+                        when (kindOf(t)) {
+                            TexKind.MATERIALIZE -> {
+                                texIndex++
+                                listener.progress(ConvertProgress(ConvertProgress.Step.TEXTURE, texIndex, total))
+                                val reduce = opts.divisor > 1 && isReducible(e.name)
+                                if (opts.divisor > 1 && !reduce) keptNotReducible++
+                                val file = spoolFile()
+                                val m = try {
+                                    materialize(e.name, src, t, if (reduce) opts.divisor else 1, opts.lz4, decoder, file, check, heap)
+                                } catch (oom: OutOfMemoryError) {
+                                    file.delete()
+                                    throw ConvertException(
+                                        "Not enough memory for the texture ${e.name}" + (planned(pl, e.name)?.let { " (${it.width} × ${it.height})" } ?: "") +
+                                            ". Try Half or Quarter.",
+                                    )
+                                }
+                                val l = largest
+                                if (isReducible(e.name) && (l == null || m.size.longEdge > l.longEdge)) largest = m.size
+                                replaced = file
+                                note("CHANGE ${e.name}  ${m.note}")
+                            }
+                            TexKind.BLOCK_COMPRESSED -> {
+                                keptCompressed++
+                                note("copy   ${e.name}  (DXT, unchanged)")
+                            }
+                            TexKind.ANIMATED -> {
+                                keptAnimated++
+                                note("copy   ${e.name}  (animated, unchanged)")
+                            }
+                            TexKind.VIDEO -> {
+                                keptVideo++
+                                note("copy   ${e.name}  (video texture, unchanged)")
+                            }
+                            TexKind.RAW -> note("copy   ${e.name}")
+                        }
+                    }
+                    (ext == "frag" || ext == "vert") && opts.shaderPatch -> {
+                        val r = ShaderPatcher.patch(readEntry(f, p, e))
+                        if (r.changed) {
+                            val file = spoolFile()
+                            file.writeBytes(r.bytes)
+                            replaced = file
+                            shadersChanged++
+                            shaderEdits += r.edits
+                            note("CHANGE ${e.name}  shader patch: ${r.edits} edit(s); rules: " + r.fired.entries.joinToString { "${it.key} ${it.value}" })
+                        } else {
+                            note("copy   ${e.name}  (shader, no rule fired)")
+                        }
+                    }
+                    lower == "scene.json" && opts.divisor > 1 -> {
+                        val bytes = try {
+                            SceneJson.addTextureReduction(readEntry(f, p, e), opts.divisor)
+                        } catch (x: IllegalStateException) {
+                            throw ConvertException("scene.json can't take the smaller size (${x.message}). Convert at Original.", x)
+                        }
+                        val file = spoolFile()
+                        file.writeBytes(bytes)
+                        replaced = file
+                        note("CHANGE ${e.name}  +texturereduction=${opts.divisor}")
+                    }
+                }
+                if (replaced == null) {
+                    outs += OutEntry(e.name, pkgFile, p.dataStart + e.offset, e.size)
+                } else {
+                    outs += OutEntry(e.name, replaced, 0, replaced.length())
+                }
+                heap.sample()
+            }
+        }
+
+        // project.json and the preview sit beside scene.pkg on the desktop; the mobile package carries them inside.
+        val proj = File(dir, PROJECT_JSON)
+        if (PROJECT_JSON !in names) {
+            outs += OutEntry(PROJECT_JSON, proj, 0, proj.length())
+            note("add    $PROJECT_JSON")
+        }
+        val pj = String(proj.readBytes(), Charsets.UTF_8)
+        val prev = PREVIEW.find(pj)?.groupValues?.get(1)
+        if (prev != null) {
+            val pf = File(dir, prev)
+            val plain = '/' !in prev && '\\' !in prev && !prev.contains("..")
+            if (plain && pf.isFile && prev.lowercase(Locale.ROOT) !in names) {
+                outs += OutEntry(prev, pf, 0, pf.length())
+                note("add    $prev")
+            }
+        }
+
+        val notes = ArrayList<String>()
+        if (dropped > 0) notes += "Sound removed; Wallpaper Engine on Android is silent."
+        if (keptCompressed > 0) {
+            notes += if (opts.divisor > 1) {
+                "${count(keptCompressed, "texture")} kept at full size because ${if (keptCompressed == 1) "it is" else "they are"} compressed (DXT)."
+            } else {
+                "${count(keptCompressed, "compressed (DXT) texture")} copied unchanged."
+            }
+        }
+        if (keptNotReducible > 0) notes += "${count(keptNotReducible, "texture")} outside the main materials folder kept at full size."
+        if (keptAnimated > 0) notes += "${count(keptAnimated, "animated texture")} copied unchanged and not reduced; ${if (keptAnimated == 1) "it" else "they"} may not move on the phone."
+        if (keptVideo > 0) notes += "${count(keptVideo, "video texture")} copied unchanged."
+        if (shadersChanged > 0) notes += "${count(shadersChanged, "shader")} adjusted for the phone's graphics ($shaderEdits ${if (shaderEdits == 1) "edit" else "edits"})."
+        return Entries(outs, notes, log, largest)
+    }
+
+    private fun planned(pl: ScenePlan, name: String): Size? = pl.textures.firstOrNull { it.name == name }?.size
+
+    private fun count(n: Int, what: String) = if (n == 1) "1 $what" else "$n ${what}s"
+
+    private class Materialized(val size: Size, val note: String)
+
+    /**
+     * Decodes every image of [t] (the base mip only; mobile textures carry one mip) to RGBA8,
+     * reduced by [divisor], and writes the materialized texture to [file]. Format as in
+     * Converter.materializeTex: header of the last image's pre-reduction size, TEXB0004 with
+     * image format -1, one mip per image, then the source's tail.
+     */
+    private fun materialize(
+        name: String,
+        src: ByteArray,
+        t: TexInfo,
+        divisor: Int,
+        lz4: Boolean,
+        decoder: ImageDecoder,
+        file: File,
+        check: () -> Unit,
+        heap: HeapMeter,
+    ): Materialized {
+        var hdrW = 0
+        var hdrH = 0
+        var note = ""
+        var last = Size(0, 0)
+        FileOutputStream(file).use { fos ->
+            val os = BufferedOutputStream(fos, 1 shl 16)
+            // The header sizes are patched in at the end (they are the last image's).
+            os.write(Tex.materializedHeader(t, 0, 0))
+            for (mips in t.images) {
+                check()
+                val m = mips[0]
+                val bytes: ByteArray
+                val off: Int
+                val len: Int
+                if (m.lz4 == 1) {
+                    bytes = lz4(name, src, m)
+                    off = 0
+                    len = bytes.size
+                } else {
+                    bytes = src
+                    off = m.dataOff
+                    len = m.dataLen
+                }
+                val img = try {
+                    decoder.decode(bytes, off, len)
+                } catch (oom: OutOfMemoryError) {
+                    throw oom
+                } catch (x: Exception) {
+                    throw ConvertException("The image inside $name can't be decoded (${x.message ?: x.javaClass.simpleName}).", x)
+                }
+                var px: ByteArray
+                var w: Int
+                var h: Int
+                try {
+                    heap.sample()
+                    var cw = img.width
+                    var ch = img.height
+                    if (t.imgW > 0 && t.imgH > 0 && t.imgW <= cw && t.imgH <= ch && (t.imgW != cw || t.imgH != ch)) {
+                        cw = t.imgW
+                        ch = t.imgH
+                        note += " cropped"
+                    }
+                    hdrW = cw
+                    hdrH = ch
+                    if (divisor > 1) {
+                        w = Pixels.reduce(cw, divisor)
+                        h = Pixels.reduce(ch, divisor)
+                        note += " reduced from ${cw}x$ch"
+                        px = Pixels.resizeArea(img, cw, ch, w, h, check)
+                    } else {
+                        w = cw
+                        h = ch
+                        px = Pixels.readAll(img, cw, ch, check)
+                    }
+                } finally {
+                    img.close()
+                }
+                heap.sample()
+                writeMip(os, w, h, px, lz4)
+                heap.sample()
+                last = Size(w, h)
+                note = "RGBA8 ${w}x$h$note"
+            }
+            if (t.tailStart < src.size) os.write(src, t.tailStart, src.size - t.tailStart)
+            os.flush()
+        }
+        RandomAccessFile(file, "rw").use { raf ->
+            raf.seek((Tex.HEADER_INTS_AT + 8).toLong())
+            for (v in intArrayOf(hdrW, hdrH, hdrW, hdrH)) raf.write(Le.bytes(v))
+        }
+        val from = when (t.imageFormat) {
+            Tex.IMAGE_JPEG -> "JPEG"
+            Tex.IMAGE_PNG -> "PNG"
+            else -> "fmt${t.imageFormat}"
+        }
+        return Materialized(last, "$from ${t.container} -> TEXB0004 ${note.trim()} hdr ${hdrW}x$hdrH")
+    }
+
+    /** mipCount 1, then the mip record: w, h, isLZ4, decompressedSize, size, data. LZ4 only when it is smaller. */
+    private fun writeMip(os: BufferedOutputStream, w: Int, h: Int, raw: ByteArray, lz4: Boolean) {
+        os.write(Le.bytes(1))
+        if (lz4) {
+            val c = Lz4.compress(raw)
+            // Self-check: the compressor's output must decode to the input.
+            check(Lz4.decodesTo(c.bytes, c.length, raw, raw.size)) { "LZ4 round-trip failed" }
+            if (c.length < raw.size) {
+                os.write(Tex.mipRecordHeader(w, h, true, raw.size, c.length))
+                os.write(c.bytes, 0, c.length)
+                return
+            }
+        }
+        os.write(Tex.mipRecordHeader(w, h, false, raw.size, raw.size))
+        os.write(raw)
+    }
+}
