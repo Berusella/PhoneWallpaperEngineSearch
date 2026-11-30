@@ -96,6 +96,8 @@ android {
                 "/META-INF/LICENSE*",
                 "/META-INF/NOTICE*",
                 "/DebugProbesKt.bin",
+                // BouncyCastle's post-quantum Picnic tables (1.2 MB); the pqc code is not kept by R8.
+                "/org/bouncycastle/pqc/**",
             )
         }
     }
