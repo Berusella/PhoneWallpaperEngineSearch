@@ -5,21 +5,24 @@ The goal is a standalone Android app that browses and downloads Wallpaper Engine
 - Prototype 1 is a command-line program for Termux. It showed that JavaSteam can sign in with Steam Guard, save a refresh token, sign in again from the token, and download a Workshop item on the phone.
 - Prototype 2 is a small Android app that does the same inside a real app: sign in, keep the token in the Android Keystore, and download one item into `Download/WE-Workshop/<id>/`.
 
-There's no browsing or search yet.
+There's no browse screen yet. `steam-core` can already search the Workshop over the Steam connection, without a Web API key or an account (see below); the CLI's `query`, `item` and `names` commands and the app's start-up self-test use it.
 
 ## Layout
 
-- `steam-core/` is the Steam layer both front ends share: `SteamSession` (connect, credential sign-in, token sign-in, item details), `WorkshopDownloader`, `ZstdCheck` and `CryptoCheck`. It's plain JVM Kotlin compiled to Java 17 bytecode.
+- `steam-core/` is the Steam layer both front ends share: `SteamSession` (connect, credential sign-in, token sign-in, item details), `WorkshopDownloader`, `ZstdCheck` and `CryptoCheck`. The catalogue part ports we-browser's `steam_api.py` and `tags.py`: `WorkshopQuery` (sorts, trend days, the three tag match modes, excluded tags, search text), `WorkshopTags`, `WorkshopItem` and `Page` with a mapper from Steam's protobuf item details, `RecordLine`, and `CmCatalog`, which sends the queries as unified messages on a logged-on session. It's plain JVM Kotlin compiled to Java 17 bytecode.
 - `cli/` is the Termux front end: argument handling, token file, Steam Guard prompts, and the fat jar `we-spike.jar`.
-- `app/` is the Android app (package `io.github.berusella.wesearch`, Android 11 or later). `SteamRepository` holds the session and runs all Steam work off the main thread, `SteamService` is the foreground service, `TokenStore` encrypts the saved token, and `ui/` has the Compose screen.
+- `app/` is the Android app (package `io.github.berusella.wesearch`, Android 11 or later). `SteamRepository` holds the session and runs all Steam work off the main thread, `SteamService` is the foreground service, `TokenStore` encrypts the saved token, and `ui/` has the Compose screen. `ui/theme` holds the design tokens from we-browser's `DESIGN.md` (`WeColors`, `WeType`, `WeShapes`, `WeSpacing`) and `ui/components` the pieces the browse screens will use.
 
 ## How it's built
 
-The phone doesn't have enough RAM for Gradle, so GitHub Actions builds everything (`.github/workflows/build.yml`) in three jobs:
+The phone doesn't have enough RAM for Gradle, so GitHub Actions builds everything (`.github/workflows/build.yml`) in four jobs:
 
 - `cli-jar` runs the `steam-core` unit tests, builds `we-spike.jar`, smoke-tests it and uploads it as `we-spike-jar`.
 - `apk` runs the app's unit tests and builds the release APK. On the owner's pushes and manual runs on `main`, it signs the APK with the release key from the repository's Actions secrets and uploads it as `we-search-apk`. Other branches build an unsigned APK and upload nothing. The version code is the workflow run number, so each APK installs as an update over the last one.
-- `emulator-smoke` starts an Android 11 emulator, launches the app, runs the zstd and crypto self-tests and a Keystore round trip, and signs in to Steam anonymously from inside the app process. It has no access to the secrets, and a failure there doesn't stop the APK upload.
+- `screenshots` renders the component gallery with Roborazzi on Robolectric (on the JVM, no emulator) at 360 and 411 dp wide and at 1.3x text size, and uploads the PNGs as `screenshots`. To look at them: `gh run download <run-id> -n screenshots -D <folder>`.
+- `emulator-smoke` starts an Android 11 emulator, launches the app, runs the zstd and crypto self-tests and a Keystore round trip, signs in to Steam anonymously from inside the app process and runs an anonymous Workshop search. It has no access to the secrets, and a failure there doesn't stop the APK upload.
+
+The release APK carries native code for arm64-v8a only, and CI fails the build if another ABI shows up; debug builds also carry x86_64 for the emulator. The version name is `0.3.<run number>`, so it matches the version code.
 
 The workflow only runs on pushes and manual runs, never on pull requests, and pins every action to a commit SHA. The Gradle wrapper jar matches the checksum Gradle publishes for 8.14.3.
 
@@ -81,7 +84,37 @@ You need Termux with `openjdk-21` (`pkg install openjdk-21`) and the GitHub CLI 
 
    Progress lines appear as files finish. The last line is `RESULT: OK <bytes> bytes, <n> files` on success or `RESULT: FAILED <reason>` otherwise.
 
+5. Search the Workshop without an account:
+
+   ```sh
+   java -Xmx256m -jar build-artifacts/we-spike.jar query --anonymous --sort popular --days 7 --tag Type:Scene --tag Type:Video
+   java -Xmx256m -jar build-artifacts/we-spike.jar query --anonymous --tag "Age Rating:Mature" --n 0
+   java -Xmx256m -jar build-artifacts/we-spike.jar item --anonymous 2717470446
+   ```
+
+   `query` prints the total, the next cursor (pass it back with `--cursor`) and one record line per item. `--n 0` asks only for the total, `--pages N` follows the cursor, and `--fields` counts which item fields Steam filled.
+
 Run `--help` for all options. `anon` signs in anonymously and needs no account, so it's a quick network test. `auth-probe [SECONDS]` tests the Steam Guard wait without an account (see below).
+
+## Searching the Workshop without an API key
+
+Verdict from the Stage 1 spike (30 November 2026, Termux, `we-spike.jar`, about 60 anonymous runs at one request per second): the app can browse without a Web API key and without an account. `PublishedFile.QueryFiles` and `PublishedFile.GetDetails` work as unified messages on an anonymous CM logon. Author names don't: Steam refuses `Player.GetPlayerLinkDetails` on an anonymous logon with AccessDenied, and persona-state requests through `SteamFriends` got no answer within 10 seconds. A signed-in comparison wasn't run, because it needs the owner's account.
+
+The app therefore browses anonymously and signs in only to download. Until a signed-in name lookup is tested, tiles show no author name; the next fallback for names is a lookup on the signed-in session.
+
+What the spike measured, compared with the Web API figures in we-browser's `docs/steam-api-notes.md` (taken a day earlier, on 29 November):
+
+- Totals match within a day's growth: everything 3,296,106 (Web API 3,295,437), Scene 1,733,393 (1,733,144), Anime 859,384 (859,180), Mature 380,272 (380,106), Questionable 193,309 (193,198). Mature and Questionable items come back anonymously, with titles and previews.
+- Tag groups behave as in the notes, and the arithmetic holds exactly: (Anime) and (Scene) gives 458,193; one group (Anime or Scene) gives 2,134,584 = 859,384 + 1,733,393 − 458,193; (Anime or Nature) and Video gives 387,830 = 378,612 + 9,218. Excluded tags drop items that have any of them: excluding Anime and Scene leaves 1,161,522 = 3,296,106 − 2,134,584.
+- Search text matches the notes: `three` 95,423, `three body` 6,153, `"three body"` (quoted) 66. Relevance order with `cyberpunk` returns Cyberpunk titles first.
+- Every sort and every `days` value gives its own order; days 1, 7 and 30 differ, 90 to 365 share their top items with 30, and "all time" (query type 0) equals Top.
+- The fields Steam fills depend on the return flags exactly as on the Web API: no flag gives only IDs, `return_vote_data` adds only votes, `return_tags` or `return_short_description` gives the full details, and `return_children` is needed for a preset's base wallpaper. `language` doesn't need to be set. The app keeps build_query's flags (tags, votes, short description, previews).
+- Cursor paging: 30 pages of 100 items in a row had no duplicates; at the end Steam returns no items and echoes the cursor, as on the Web API. `numperpage` 100 works over the CM connection (about 50 to 80 KB per page).
+- Response times: median 0.7 to 1 second per page for 30, 50 or 100 items, and 0.4 to 0.5 seconds for `GetDetails` with one to four IDs (hidden IDs come back with result 8 or 9).
+- No throttling at one request per second: 30 consecutive pages on one connection all answered, slowest 1.4 seconds.
+- Connecting is the weak spot: 2 of about 60 connects to a CM server timed out after 30 seconds, and an anonymous logon took 3.5 to 5.7 seconds from Termux (0.9 seconds on the CI emulator). The connection manager in Stage 2 needs to retry the connect.
+
+The emulator smoke test (`anonymousQueryFiles`) runs the same search inside the app on every push.
 
 ## Where the CLI keeps the token
 
