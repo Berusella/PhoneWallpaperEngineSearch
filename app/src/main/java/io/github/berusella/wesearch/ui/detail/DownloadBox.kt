@@ -89,7 +89,7 @@ fun DownloadBox(state: DlButton, actions: DownloadBoxActions, modifier: Modifier
             }
             DlButton.NeedsSignIn -> {
                 WeButton("Sign in to download", onClick = actions.onSignIn, kind = WeButtonKind.FILLED, modifier = Modifier.fillMaxWidth())
-                Hint("Downloads need a Steam account; browsing doesn't. The button opens Settings, where you sign in under Account.")
+                Hint("Downloads need a Steam account; browsing doesn't.")
             }
             DlButton.NeedsStorage -> {
                 WeButton("Allow file access to download", onClick = actions.onAllowStorage, kind = WeButtonKind.FILLED, modifier = Modifier.fillMaxWidth())

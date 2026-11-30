@@ -135,6 +135,7 @@ fun PreviewPager(
                     Modifier
                         .clickable(role = Role.Button, onClickLabel = if (playing == page) "Stop the animation" else "Play the animation") {
                             val u = urls[page]
+                            AppLog.i("Preview ${page + 1}: ${if (playingUrl == u) "stop" else "play"} tapped")
                             if (playingUrl == u) {
                                 playingUrl = null
                                 stopped[u] = true

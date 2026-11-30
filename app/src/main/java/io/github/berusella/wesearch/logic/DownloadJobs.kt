@@ -126,7 +126,7 @@ object DownloadJobs {
     object Reasons {
         const val CANCELLED = "Cancelled. Files were kept, so Retry resumes."
         const val CANCELLED_QUEUED = "Cancelled before it started."
-        const val NO_LOGIN = "Not signed in to Steam. Sign in under Settings, Account; the queue then resumes by itself."
+        const val NO_LOGIN = "Not signed in to Steam. Sign in (Settings, Account); the queue then resumes by itself."
         const val SIGNED_OUT = "Signed out of Steam while downloading. Sign in again; the queue then resumes by itself."
         const val NOT_FOUND = "Steam has no downloadable content for this item (removed, private or not a wallpaper)."
         const val NO_ACCESS = "This item is not available from this Steam account."
