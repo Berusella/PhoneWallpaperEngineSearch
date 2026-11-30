@@ -139,7 +139,8 @@ class QueueButtons(
         return when (r) {
             is DownloadJobs.EnqueueResult.AlreadyActive -> StartResult.ALREADY_QUEUED
             is DownloadJobs.EnqueueResult.AlreadyDownloaded -> StartResult.ALREADY_DOWNLOADED
-            is DownloadJobs.EnqueueResult.Created -> if (r.queue.paused) StartResult.QUEUED_PAUSED else StartResult.QUEUED
+            // Without a login the job pauses the queue as soon as it starts: say so now.
+            is DownloadJobs.EnqueueResult.Created -> if (r.queue.paused || !hasLogin.value) StartResult.QUEUED_PAUSED else StartResult.QUEUED
         }
     }
 

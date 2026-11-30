@@ -118,8 +118,8 @@ class DownloadsSmokeTest {
             ui.executeShellCommand("screencap -p /data/local/tmp/emu-downloads-library.png").close()
             Thread.sleep(1_500)
 
-            // Delete with the confirmation (after the "Download queued" toast is gone: it sits over the list's bottom).
-            compose.waitUntil(timeoutMillis = 15_000) { compose.onAllNodesWithText("Download queued").fetchSemanticsNodes().isEmpty() }
+            // Delete with the confirmation (after the "Queued ... paused" toast is gone: it sits over the list's bottom).
+            compose.waitUntil(timeoutMillis = 15_000) { compose.onAllNodesWithText("Queued. Downloads are paused until you sign in to Steam.").fetchSemanticsNodes().isEmpty() }
             compose.onNodeWithTag(dlDeleteTag(fakeId)).performScrollTo().performClick()
             compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithTag("dl-delete-confirm").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Delete").performClick()
