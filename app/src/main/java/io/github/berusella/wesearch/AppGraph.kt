@@ -17,7 +17,15 @@ import io.github.berusella.wesearch.logic.DownloadFolder
 import io.github.berusella.wesearch.logic.GlobalBanner
 import io.github.berusella.wesearch.logic.NetState
 import io.github.berusella.wesearch.logic.Reach
+import io.github.berusella.wesearch.convert.AndroidImageDecoder
+import io.github.berusella.wesearch.convert.ConvertEnv
+import io.github.berusella.wesearch.convert.ConvertFile
+import io.github.berusella.wesearch.convert.ConvertRequest
+import io.github.berusella.wesearch.convert.SceneConversions
 import io.github.berusella.wesearch.download.DownloadQueue
+import io.github.berusella.wesearch.download.Library
+import io.github.berusella.wesearch.logic.Job as QueueJob
+import io.github.berusella.wesearch.logic.JobState
 import io.github.berusella.wesearch.download.LibraryScanner
 import io.github.berusella.wesearch.download.QueueButtons
 import io.github.berusella.wesearch.download.StorageAccess
@@ -109,6 +117,13 @@ class AppGraph(private val context: Context) {
      */
     val downloadRoot = MutableStateFlow(settings.state.value.downloadDir?.let { File(it) } ?: defaultDownloadRoot)
 
+    /**
+     * Where converted Scenes go: `Download/WE-Mpkg`, next to the default download folder (the
+     * Wallpaper Engine docs say the Downloads folder imports most reliably). A flow so the
+     * emulator test can point it into the app's own storage.
+     */
+    val mpkgDir = MutableStateFlow(File(StorageAccess.downloadsDir(), MPKG_FOLDER))
+
     /** The phone's network and the Steam link, reduced to one offline state (see [NetState]). */
     private val _net = MutableStateFlow(NetState())
     val net: StateFlow<NetState> = _net.asStateFlow()
@@ -123,12 +138,53 @@ class AppGraph(private val context: Context) {
         env = SteamDownloadEnv(context, connection) { storageGranted.value },
         root = { downloadRoot.value },
         log = AppLog::i,
-        onFinished = { library.rescanSoon() },
+        onFinished = ::afterDownload,
         onRunningChanged = ::holdWakeLock,
     )
 
     /** The Downloaded list and the Downloaded marks. */
-    val library: LibraryScanner = LibraryScanner(scope, root = { downloadRoot.value }, jobs = { queue.state.value.jobs }, log = AppLog::i)
+    val library: LibraryScanner = LibraryScanner(
+        scope, root = { downloadRoot.value }, jobs = { queue.state.value.jobs }, log = AppLog::i, mpkgDir = { mpkgDir.value },
+    )
+
+    /** The phone's screen, long edge in pixels (2280 on the Cat S62 Pro): what Auto quality aims at. */
+    val screenLongEdgePx: Int by lazy {
+        try {
+            val dm = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            context.getSystemService(android.hardware.display.DisplayManager::class.java)
+                .getDisplay(android.view.Display.DEFAULT_DISPLAY).getRealMetrics(dm)
+            maxOf(dm.widthPixels, dm.heightPixels).takeIf { it > 0 } ?: 2280
+        } catch (e: Exception) {
+            2280
+        }
+    }
+
+    @Volatile private var convertWake: (() -> Unit)? = null
+
+    /** Scene -> .mpkg conversions, one at a time (converted.json keeps the finished ones' quality and notes). */
+    val conversions: SceneConversions = SceneConversions(
+        scope = scope,
+        store = JsonStore(File(context.filesDir, "converted.json"), ConvertFile.serializer(), AppLog::i),
+        env = object : ConvertEnv {
+            override fun outDir(): File = mpkgDir.value
+            override fun itemDir(id: Long): File? = Library.resolveItemDir(downloadRoot.value, id.toString())?.takeIf { it.isDirectory }
+            override fun workDir(): File = File(context.cacheDir, "mpkg-work")
+            override val decoder = AndroidImageDecoder()
+            override fun screenLongEdge(): Int = screenLongEdgePx
+            override fun mediaScan(file: File) {
+                android.media.MediaScannerConnection.scanFile(context, arrayOf(file.path), null, null)
+            }
+        },
+        log = AppLog::i,
+        onChanged = { library.rescanSoon() },
+        onRunningChanged = { on ->
+            synchronized(this) {
+                convertWake?.invoke()
+                convertWake = if (on) wakeLock("WeSearch:convert", 60 * 60 * 1000L) else null
+            }
+        },
+    )
 
     /** The detail screen's Download box, backed by the queue. */
     val downloadButtons = QueueButtons(queue, library, connection.hasLogin, storageGranted)
@@ -144,7 +200,7 @@ class AppGraph(private val context: Context) {
 
     /** Non-null while something must survive in the background; drives the notification. */
     val foreground: StateFlow<ForegroundStatus?> =
-        combine(connection.account, queue.summary) { s, q -> ForegroundStatus.from(s, q) }
+        combine(connection.account, queue.summary, conversions.state) { s, q, c -> ForegroundStatus.from(s, q) ?: ForegroundStatus.converting(c) }
             .stateIn(scope, SharingStarted.Eagerly, null)
 
     private var started = false
@@ -154,6 +210,7 @@ class AppGraph(private val context: Context) {
         connection.workActive = { queue.hasPendingWork }
         scope.launch {
             queue.load()
+            conversions.load()
             library.rescanSoon()
         }
         // The queue needs the foreground service while it has work (started from the app; never on boot).
@@ -207,6 +264,25 @@ class AppGraph(private val context: Context) {
     fun cancelAll() {
         connection.cancelSignIn()
         queue.cancelAll()
+        conversions.cancelAll()
+    }
+
+    /**
+     * A download ended: the library rescans, and a Scene that finished is converted for the phone
+     * when Settings has "Convert scenes after download" on (the default).
+     */
+    private fun afterDownload(j: QueueJob) {
+        library.rescanSoon()
+        val s = settings.state.value
+        if (j.state != JobState.DONE || !s.convertAfterDownload) return
+        try {
+            val dir = Library.resolveItemDir(downloadRoot.value, j.id.toString()) ?: return
+            val info = Library.inspect(dir)
+            if (info.type != "scene") return
+            conversions.start(ConvertRequest(j.id, j.title.ifBlank { info.projectTitle.orEmpty() }, s.quality, auto = true))
+        } catch (e: Exception) {
+            AppLog.e("Could not start the conversion after download", e)
+        }
     }
 
     /** The activity started: queued jobs may run from now on. */
@@ -313,6 +389,7 @@ class AppGraph(private val context: Context) {
 
     companion object {
         const val NETWORK_LOST_DELAY_MS = 2_000L
+        const val MPKG_FOLDER = "WE-Mpkg"
     }
 
     private fun startService() {

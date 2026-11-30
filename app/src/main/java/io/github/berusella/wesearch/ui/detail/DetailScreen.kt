@@ -95,6 +95,8 @@ class DetailActions(
     val onSignIn: () -> Unit = {},
     val onAllowStorage: () -> Unit = {},
     val onShowDownloads: () -> Unit = {},
+    /** A downloaded Scene: convert it for the phone, cancel, open, delete the converted file. */
+    val convert: io.github.berusella.wesearch.ui.convert.ConvertActions = io.github.berusella.wesearch.ui.convert.ConvertActions(),
 )
 
 const val DETAIL_SCROLL_TAG = "detail-scroll"
@@ -130,6 +132,8 @@ fun DetailScreen(
     animatePreviews: Boolean = false,
     /** What each preview turned out to be (screenshots fill it in; see [PreviewPager]). */
     previewMotion: SnapshotStateMap<String, PreviewMotion> = remember { mutableStateMapOf() },
+    /** A downloaded Scene's conversion for the phone (null for anything else). */
+    phone: io.github.berusella.wesearch.convert.PhoneState? = null,
 ) {
     val item = ui.item
     var titleBottom by remember { mutableIntStateOf(Int.MAX_VALUE) }
@@ -153,7 +157,7 @@ fun DetailScreen(
             if (item == null) {
                 NoInstantData(ui, actions)
             } else {
-                Body(ui, item, favorite, download, actions, initialExpanded, gifPages, offline, animatePreviews, previewMotion, onTitleBottom = { titleBottom = it }, onConfirm = { confirm = true })
+                Body(ui, item, favorite, download, actions, initialExpanded, gifPages, offline, animatePreviews, previewMotion, phone, onTitleBottom = { titleBottom = it }, onConfirm = { confirm = true })
             }
             Spacer(Modifier.height(32.dp))
         }
@@ -179,6 +183,7 @@ private fun Body(
     offline: Boolean,
     animatePreviews: Boolean,
     previewMotion: SnapshotStateMap<String, PreviewMotion>,
+    phone: io.github.berusella.wesearch.convert.PhoneState?,
     onTitleBottom: (Int) -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -189,7 +194,7 @@ private fun Body(
             // A Scene or Video whose main preview is a still picture: say so, so it doesn't read as broken.
             if (DetailText.saysStillPreview(item.type) && previews.isNotEmpty() && previewMotion[previews[0]] == PreviewMotion.STILL) {
                 Text(
-                    "Still preview. The wallpaper itself can't be played before download.",
+                    "This preview is a still image.",
                     style = WeType.body, color = WeColors.text2,
                     modifier = pad.padding(top = WeSpacing.gutter).testTag(DETAIL_STILL_NOTE_TAG),
                 )
@@ -227,8 +232,11 @@ private fun Body(
                         onSignIn = actions.onSignIn,
                         onAllowStorage = actions.onAllowStorage,
                         onShowDownloads = actions.onShowDownloads,
+                        convert = actions.convert,
                     ),
                     pad.padding(top = WeSpacing.row),
+                    phone = phone,
+                    itemId = item.id,
                 )
                 Row(pad.padding(top = WeSpacing.gutter).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(WeSpacing.gutter)) {
                     WeButton(

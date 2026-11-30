@@ -83,6 +83,15 @@ import io.github.berusella.wesearch.steam.ConnState
 import io.github.berusella.wesearch.steam.SessionState
 import androidx.compose.ui.platform.LocalContext
 import weworkshop.steam.WorkshopItem
+import io.github.berusella.wesearch.convert.ConvertRequest
+import io.github.berusella.wesearch.convert.ConvertStart
+import io.github.berusella.wesearch.convert.PhoneState
+import io.github.berusella.wesearch.convert.PhoneStates
+import io.github.berusella.wesearch.ui.convert.ConvertActions
+import io.github.berusella.wesearch.ui.convert.DeleteConvertedDialog
+import io.github.berusella.wesearch.ui.convert.QualitySheetHost
+import io.github.berusella.wesearch.ui.convert.QualitySheetUi
+import io.github.berusella.wesearch.ui.convert.rememberQualitySheetState
 
 /** What the activity does for the screens: links, the clipboard, system settings, files. */
 class PlatformActions(
@@ -95,6 +104,11 @@ class PlatformActions(
     /** Storage Access Framework: CreateDocument / OpenDocument for the favorites file. */
     val exportFavorites: () -> Unit = {},
     val importFavorites: () -> Unit = {},
+    /**
+     * Hands a converted .mpkg to the Wallpaper Engine app (a content URI, ACTION_VIEW). False when
+     * no activity of that app takes it; the screen then says how to import it by hand.
+     */
+    val openInWallpaperEngine: (java.io.File) -> Boolean = { false },
 )
 
 /** Full screens over the tabs (hand-rolled back stack; plan: no navigation library). */
@@ -135,6 +149,9 @@ fun AppRoot(
     val favs by graph.favorites.list.collectAsStateWithLifecycle()
     val banner by graph.banner.collectAsStateWithLifecycle()
     val favIds = remember(favs) { favs.mapTo(HashSet()) { it.itemId } }
+    val sheet = rememberQualitySheetState()
+    val settingsNow by graph.settings.state.collectAsStateWithLifecycle()
+    var deleteConverted by remember { mutableStateOf<Pair<Long, String>?>(null) }
 
     fun keyOf(i: Int, s: Screen): String = when (s) {
         is Screen.Detail -> "detail-$i-${s.id}"
@@ -199,6 +216,31 @@ fun AppRoot(
 
     fun download(item: WorkshopItem) = showStart(graph.downloadButtons.start(item))
 
+    /** "Convert for phone": the quality sheet, pre-selected from Settings; it reads the scene meanwhile. */
+    fun openConvert(id: Long, title: String) {
+        sheet.open(id, title.ifBlank { "Item $id" }, settingsNow.quality)
+    }
+
+    fun openConverted(c: PhoneState.Converted) {
+        if (!platform.openInWallpaperEngine(java.io.File(c.path))) {
+            toast.show("In Wallpaper Engine, tap Import File and choose Download/${io.github.berusella.wesearch.AppGraph.MPKG_FOLDER}/${c.fileName}")
+        }
+    }
+
+    fun convertActions(id: Long, title: String, converted: String?) = ConvertActions(
+        onConvert = { openConvert(id, title) },
+        onCancel = { graph.conversions.cancel(id) },
+        onOpen = { openConverted(it) },
+        onDelete = { if (converted != null) deleteConverted = id to converted },
+    )
+
+    fun deleteConvertedNow(id: Long) {
+        deleteScope.launch {
+            val ok = withContext(Dispatchers.IO) { graph.conversions.deleteOutput(id) }
+            toast.show(if (ok) "Converted file deleted" else "Not deleted: the file is in use or can't be removed.")
+        }
+    }
+
     fun showDownloads(section: DownloadsSection) {
         while (stack.isNotEmpty()) pop()
         dlSection = section
@@ -212,6 +254,14 @@ fun AppRoot(
         openItem(id, null)
     }
 
+    val sheetTarget = sheet.target
+    LaunchedEffect(sheetTarget) {
+        val (id, _) = sheetTarget ?: return@LaunchedEffect
+        val r = withContext(Dispatchers.IO) { graph.conversions.plan(id) }
+        if (sheet.target?.first != id) return@LaunchedEffect
+        r.onSuccess { sheet.plan = it }.onFailure { sheet.problem = it.message ?: "The scene can't be read." }
+    }
+
     BackHandler(enabled = stack.isNotEmpty() || tab != Tab.BROWSE) {
         if (stack.isNotEmpty()) pop() else tab = Tab.BROWSE
     }
@@ -219,7 +269,7 @@ fun AppRoot(
     Box(Modifier.fillMaxSize()) {
         when (val top = stack.lastOrNull()) {
             is Screen.Detail -> holder.SaveableStateProvider(keyOf(stack.lastIndex, top)) {
-                DetailRoute(top, graph, favorite = top.id in favIds) { retry ->
+                DetailRoute(top, graph, favorite = top.id in favIds, convert = { title, converted -> convertActions(top.id, title, converted) }) { retry ->
                     DetailActions(
                         onBack = { pop() },
                         onFavorite = { toggleFavorite(it) },
@@ -307,12 +357,36 @@ fun AppRoot(
                                     toast.show("Path copied")
                                 },
                                 onRescan = { graph.library.rescanSoon() },
+                                onConvert = { e -> openConvert(e.id, e.title) },
+                                onCancelConvert = { graph.conversions.cancel(it) },
+                                onOpenConverted = { openConverted(it) },
+                                onDeleteConverted = { e -> deleteConvertedNow(e.id) },
                             ),
                         )
                     }
                 }
                 }
             }
+        }
+        val target = sheet.target
+        QualitySheetHost(
+            target?.let { (_, title) -> QualitySheetUi(title, sheet.plan, sheet.problem, sheet.selected, graph.screenLongEdgePx) },
+            onSelect = { sheet.selected = it },
+            onConvert = { q ->
+                val t = sheet.target
+                sheet.close()
+                if (t != null) {
+                    val r = graph.conversions.start(ConvertRequest(t.first, t.second, q))
+                    toast.show(if (r == ConvertStart.ALREADY) "Already converting" else "Converting for the phone")
+                }
+            },
+            onClose = { sheet.close() },
+        )
+        deleteConverted?.let { (id, path) ->
+            DeleteConvertedDialog(path, onDismiss = { deleteConverted = null }, onConfirm = {
+                deleteConverted = null
+                deleteConvertedNow(id)
+            })
         }
         ToastHost(
             toast,
@@ -325,7 +399,13 @@ fun AppRoot(
 }
 
 @Composable
-private fun DetailRoute(screen: Screen.Detail, graph: AppGraph, favorite: Boolean, actions: (retry: () -> Unit) -> DetailActions) {
+private fun DetailRoute(
+    screen: Screen.Detail,
+    graph: AppGraph,
+    favorite: Boolean,
+    convert: (title: String, convertedPath: String?) -> ConvertActions,
+    actions: (retry: () -> Unit) -> DetailActions,
+) {
     val loader = remember(screen) {
         DetailLoader(
             id = screen.id,
@@ -340,13 +420,28 @@ private fun DetailRoute(screen: Screen.Detail, graph: AppGraph, favorite: Boolea
     LaunchedEffect(loader, attempt) { loader.load() }
     val ui by loader.state.collectAsStateWithLifecycle()
     val button by remember(screen.id) { graph.downloadButtons.button(screen.id) }.collectAsStateWithLifecycle(DlButton.Ready)
-    val a = remember(screen, actions) { actions { attempt++ } }
+    val lib by graph.library.state.collectAsStateWithLifecycle()
+    val conv by graph.conversions.state.collectAsStateWithLifecycle()
+    val entry = lib.entry(screen.id)
+    val phone = PhoneStates.of(entry, conv)
+    val convertedPath = entry?.converted?.path
+    val base = remember(screen, actions) { actions { attempt++ } }
+    val title = ui.item?.title?.ifBlank { null } ?: entry?.title.orEmpty()
+    val a = remember(base, title, convertedPath) {
+        DetailActions(
+            onBack = base.onBack, onFavorite = base.onFavorite, onOpenSteam = base.onOpenSteam, onOpenUrl = base.onOpenUrl,
+            onTag = base.onTag, onOpenItem = base.onOpenItem, onRetry = base.onRetry, onRemoveFavorite = base.onRemoveFavorite,
+            onDownload = base.onDownload, onCancelDownload = base.onCancelDownload, onCopyPath = base.onCopyPath,
+            onSignIn = base.onSignIn, onAllowStorage = base.onAllowStorage, onShowDownloads = base.onShowDownloads,
+            convert = convert(title, convertedPath),
+        )
+    }
     val net by graph.net.collectAsStateWithLifecycle()
     val settings by graph.settings.state.collectAsStateWithLifecycle()
     val offline = net.reach != Reach.ONLINE
     // Back online with the details still missing: load them without a tap.
     LaunchedEffect(offline) { if (!offline && ui.full == null && ui.status == DetailStatus.ERROR) attempt++ }
-    DetailScreen(ui, favorite, button, a, offline = offline, animatePreviews = settings.animatePreviews)
+    DetailScreen(ui, favorite, button, a, offline = offline, animatePreviews = settings.animatePreviews, phone = phone)
 }
 
 @Composable
@@ -377,12 +472,13 @@ private fun DownloadsRoute(
     val summary by graph.queue.summary.collectAsStateWithLifecycle()
     val lib by graph.library.state.collectAsStateWithLifecycle()
     val root by graph.downloadRoot.collectAsStateWithLifecycle()
+    val conv by graph.conversions.state.collectAsStateWithLifecycle()
     // Each visit reads the folder again (other apps and the web tool change it too).
     LaunchedEffect(Unit) { graph.library.rescanSoon() }
     DownloadsScreen(
         DownloadsUi(
             jobs = q.jobs, paused = q.paused, library = lib, storageGranted = storageGranted, folder = root.path,
-            waiting = summary.waiting, pausedBanner = Banners.downloadsPaused(q.paused, banner),
+            waiting = summary.waiting, pausedBanner = Banners.downloadsPaused(q.paused, banner), conversions = conv,
         ),
         section, onSection, actions,
     )
@@ -542,6 +638,7 @@ private fun SettingsRoute(
         imageCacheBytes = cacheBytes,
         logLines = lines,
         lastError = lastError,
+        mpkgFolder = graph.mpkgDir.value.path,
     )
     val a = remember(actions) {
         SettingsActions(
@@ -572,6 +669,14 @@ private fun SettingsRoute(
                 }
             },
             setAnimatePreviews = { on -> graph.settings.update { it.copy(animatePreviews = on) } },
+            setConvertAfterDownload = { on ->
+                graph.settings.update { it.copy(convertAfterDownload = on) }
+                AppLog.i("Convert scenes after download: ${if (on) "on" else "off"}")
+            },
+            setConvertQuality = { q ->
+                graph.settings.update { it.copy(convertQuality = q.wire) }
+                AppLog.i("Scene conversion size: ${q.label}")
+            },
             copyLog = actions.copyLog,
             clearLog = actions.clearLog,
             openRepo = actions.openRepo,

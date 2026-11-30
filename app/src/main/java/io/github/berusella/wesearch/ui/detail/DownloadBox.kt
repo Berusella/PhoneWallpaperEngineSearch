@@ -22,7 +22,10 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import io.github.berusella.wesearch.convert.PhoneState
 import io.github.berusella.wesearch.download.DlButton
+import io.github.berusella.wesearch.ui.convert.ConvertActions
+import io.github.berusella.wesearch.ui.convert.PhoneConvertBlock
 import io.github.berusella.wesearch.download.DlButtons
 import io.github.berusella.wesearch.logic.DetailText
 import io.github.berusella.wesearch.ui.components.WeButton
@@ -42,6 +45,8 @@ class DownloadBoxActions(
     val onAllowStorage: () -> Unit = {},
     /** Done: the Downloads tab, Downloaded section. */
     val onShowDownloads: () -> Unit = {},
+    /** Done, a Scene: converting it for the phone. */
+    val convert: ConvertActions = ConvertActions(),
 )
 
 /**
@@ -51,7 +56,7 @@ class DownloadBoxActions(
  * the folder), then the import hint and the sound fact (said here once, not on every item).
  */
 @Composable
-fun DownloadBox(state: DlButton, actions: DownloadBoxActions, modifier: Modifier = Modifier) {
+fun DownloadBox(state: DlButton, actions: DownloadBoxActions, modifier: Modifier = Modifier, phone: PhoneState? = null, itemId: Long = 0) {
     Column(
         modifier
             .fillMaxWidth()
@@ -116,7 +121,13 @@ fun DownloadBox(state: DlButton, actions: DownloadBoxActions, modifier: Modifier
                     WeButton("Copy path", onClick = { actions.onCopyPath(state.path) }, kind = WeButtonKind.TEXT)
                     WeButton("Show in Downloads", onClick = actions.onShowDownloads, kind = WeButtonKind.TEXT)
                 }
-                Hint("Import this in the Wallpaper Engine app. ${DetailText.SILENT_NOTE}")
+                if (phone == null) {
+                    Hint("Import this in the Wallpaper Engine app. ${DetailText.SILENT_NOTE}")
+                } else {
+                    // A Scene: Wallpaper Engine on the phone imports the converted .mpkg, not the folder.
+                    PhoneConvertBlock(phone, actions.convert, Modifier.padding(top = 2.dp), id = itemId)
+                    if (phone is PhoneState.Converted) Hint("Import the converted file in the Wallpaper Engine app. ${DetailText.SILENT_NOTE}")
+                }
             }
             is DlButton.Failed -> {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

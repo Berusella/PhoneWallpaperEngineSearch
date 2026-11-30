@@ -126,7 +126,16 @@ data class AppSettings(
     val imageCacheMb: Int = DEFAULT_IMAGE_CACHE_MB,
     /** Detail plays an animated preview on its own (one at a time; grids never animate). */
     val animatePreviews: Boolean = false,
+    /**
+     * A finished Scene download is converted to `.mpkg` by itself (the Android app imports only
+     * those). On by default: without it a downloaded Scene is of no use on the phone.
+     */
+    val convertAfterDownload: Boolean = true,
+    /** The converter's size: "auto", "original", "half" or "quarter" (weworkshop.mpkg.Quality). */
+    val convertQuality: String = "auto",
 ) {
+    val quality: weworkshop.mpkg.Quality get() = weworkshop.mpkg.Quality.of(convertQuality)
+
     val browseLayout: BrowseLayout get() = BrowseLayout.of(layout)
     val favLayout: BrowseLayout get() = BrowseLayout.of(favoritesLayout ?: layout)
 
@@ -144,6 +153,7 @@ data class AppSettings(
                 favoritesLayout = BrowseLayout.of(s.favoritesLayout ?: browse.wire).wire,
                 imageCacheMb = s.imageCacheMb.takeIf { it in IMAGE_CACHE_CHOICES } ?: DEFAULT_IMAGE_CACHE_MB,
                 downloadDir = s.downloadDir?.trim()?.takeIf { it.isNotEmpty() },
+                convertQuality = weworkshop.mpkg.Quality.of(s.convertQuality).wire,
             )
         }
     }

@@ -412,7 +412,7 @@ private fun LazyListScope.groupItems(
     if (g.typeExtras) {
         item(key = "type-note", contentType = "note") {
             Column(Modifier.padding(horizontal = WeSpacing.section), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Note("The Wallpaper Engine Android app plays Scene and Video, not Web or Application.")
+                Note("The Wallpaper Engine Android app plays Video, and Scene after conversion (built in); not Web or Application.")
                 if (g.applicationNote) Note("Application has no browsable items on the Workshop, so it can't be selected.")
             }
         }

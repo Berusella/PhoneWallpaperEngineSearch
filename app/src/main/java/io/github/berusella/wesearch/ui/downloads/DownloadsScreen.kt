@@ -45,7 +45,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import io.github.berusella.wesearch.convert.ConversionsState
+import io.github.berusella.wesearch.convert.PhoneState
+import io.github.berusella.wesearch.convert.PhoneStates
 import io.github.berusella.wesearch.download.LibraryEntry
+import io.github.berusella.wesearch.ui.convert.ConvertActions
+import io.github.berusella.wesearch.ui.convert.DeleteConvertedDialog
+import io.github.berusella.wesearch.ui.convert.PhoneConvertBlock
 import io.github.berusella.wesearch.download.LibraryState
 import io.github.berusella.wesearch.logic.DownloadJobs
 import io.github.berusella.wesearch.logic.Job
@@ -92,6 +98,8 @@ data class DownloadsUi(
     val waiting: Boolean = false,
     /** False while the app-wide "Sign in again" banner shows; one sign-in banner is enough. */
     val pausedBanner: Boolean = true,
+    /** Scene conversions: running, queued, finished (quality and notes), failed. */
+    val conversions: ConversionsState = ConversionsState(),
 )
 
 class DownloadsActions(
@@ -113,6 +121,12 @@ class DownloadsActions(
     val onDelete: (LibraryEntry) -> Unit = {},
     val onCopyPath: (String) -> Unit = {},
     val onRescan: () -> Unit = {},
+    /** "Convert for phone", "Convert again", "Try again": opens the quality sheet. */
+    val onConvert: (LibraryEntry) -> Unit = {},
+    val onCancelConvert: (Long) -> Unit = {},
+    val onOpenConverted: (PhoneState.Converted) -> Unit = {},
+    /** Already confirmed. */
+    val onDeleteConverted: (LibraryEntry) -> Unit = {},
 )
 
 /**
@@ -135,6 +149,7 @@ fun DownloadsScreen(
 ) {
     var expanded by remember { mutableStateOf(initialExpanded) }
     var confirmDelete by remember { mutableStateOf(initialDelete) }
+    var confirmDeleteConverted by remember { mutableStateOf<Long?>(null) }
     val queue = remember(ui.jobs) { DownloadJobs.sorted(ui.jobs) }
     Column(modifier.fillMaxSize().background(WeColors.bg)) {
         TopBar("Downloads", action = { BarIcon(WeIcons.settings, "Settings", actions.onSettings) })
@@ -183,12 +198,24 @@ fun DownloadsScreen(
                     }
                     items(lib.items, key = { "lib-${it.id}" }) { e ->
                         val job = ui.jobs.firstOrNull { it.id == e.id }
-                        LibraryRow(e, job, actions, onDelete = { confirmDelete = e.id })
+                        LibraryRow(
+                            e, job, PhoneStates.of(e, ui.conversions), actions,
+                            onDelete = { confirmDelete = e.id },
+                            onDeleteConverted = { confirmDeleteConverted = e.id },
+                        )
                     }
                 }
             }
             item(key = "end") { Box(Modifier.height(WeSpacing.section)) }
         }
+    }
+    val convertedTarget = confirmDeleteConverted?.let { id -> ui.library.items.firstOrNull { it.id == id } }
+    val convertedPath = convertedTarget?.converted?.path
+    if (convertedTarget != null && convertedPath != null) {
+        DeleteConvertedDialog(convertedPath, onDismiss = { confirmDeleteConverted = null }, onConfirm = {
+            confirmDeleteConverted = null
+            actions.onDeleteConverted(convertedTarget)
+        })
     }
     val target = confirmDelete?.let { id -> ui.library.items.firstOrNull { it.id == id } }
     if (target != null) {
@@ -438,7 +465,7 @@ private fun PathLine(path: String, onCopy: (String) -> Unit) {
 }
 
 @Composable
-private fun LibraryRow(e: LibraryEntry, job: Job?, actions: DownloadsActions, onDelete: () -> Unit) {
+private fun LibraryRow(e: LibraryEntry, job: Job?, phone: PhoneState?, actions: DownloadsActions, onDelete: () -> Unit, onDeleteConverted: () -> Unit) {
     val active = job?.state?.active == true
     val (word, kind) = when {
         active -> DownloadJobs.phaseText(job!!) to DownloadRowModel.StateKind.ACTIVE
@@ -462,6 +489,20 @@ private fun LibraryRow(e: LibraryEntry, job: Job?, actions: DownloadsActions, on
             if (e.mainGuessed) Text("project.json names no wallpaper file, so this shows the largest file.", style = WeType.caption, color = WeColors.warn)
             e.phoneNote?.let { Text(it, style = WeType.caption, color = WeColors.warn) }
             (e.importPath ?: e.dirPath).let { PathLine(it, actions.onCopyPath) }
+            // A Scene: the way to the phone (Video rows are imported as they are).
+            if (phone != null && !active) {
+                PhoneConvertBlock(
+                    phone,
+                    ConvertActions(
+                        onConvert = { actions.onConvert(e) },
+                        onCancel = { actions.onCancelConvert(e.id) },
+                        onOpen = actions.onOpenConverted,
+                        onDelete = onDeleteConverted,
+                    ),
+                    Modifier.padding(top = 4.dp),
+                    id = e.id,
+                )
+            }
         },
     ) {
         FlowRow {

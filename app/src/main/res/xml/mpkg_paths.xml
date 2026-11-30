@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the FileProvider may hand out: converted Scene packages only (Download/WE-Mpkg), plus
+     the folder the instrumented test uses inside the app's own external storage. -->
+<paths>
+    <external-path name="mpkg" path="Download/WE-Mpkg/" />
+    <external-files-path name="test-mpkg" path="WE-Mpkg/" />
+</paths>

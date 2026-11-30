@@ -115,6 +115,8 @@ kotlin {
 
 dependencies {
     implementation(project(":steam-core"))
+    // The Scene -> .mpkg converter (pure Kotlin; the Android image decoder is in convert/).
+    implementation(project(":mpkg-core"))
     // The Android build of zstd-jni: classes plus jni/<abi>/libzstd-jni-*.so for every ABI.
     // The plain jar must not be on the classpath; its glibc libraries cannot load on Android.
     implementation("com.github.luben:zstd-jni:${libs.versions.zstd.get()}@aar")

@@ -18,6 +18,8 @@
     <!-- Android 11+ package visibility: lets "Open Steam app" find the Steam app. -->
     <queries>
         <package android:name="com.valvesoftware.android.steam.community" />
+        <!-- "Open in Wallpaper Engine" for a converted Scene. -->
+        <package android:name="io.wallpaperengine.weclient" />
     </queries>
 
     <application
@@ -42,6 +44,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Read-only content URIs for converted .mpkg files, handed to the Wallpaper Engine app. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.mpkg"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/mpkg_paths" />
+        </provider>
 
         <service
             android:name=".service.SteamService"

@@ -23,6 +23,8 @@ class LibraryScanner(
     private val root: () -> File,
     private val jobs: () -> List<Job>,
     private val log: (String) -> Unit = {},
+    /** The converter's output folder (`Download/WE-Mpkg`): converted Scenes are recognised there by name. */
+    private val mpkgDir: () -> File? = { null },
 ) {
     private val _state = MutableStateFlow(LibraryState())
     val state: StateFlow<LibraryState> = _state.asStateFlow()
@@ -37,7 +39,7 @@ class LibraryScanner(
         scope.launch {
             for (r in requests) {
                 val s = try {
-                    Library.scan(root(), jobs())
+                    Library.scan(root(), jobs(), mpkgDir())
                 } catch (e: Exception) {
                     LibraryState(loaded = true, problem = "Can't read the download folder (${e.javaClass.simpleName}).")
                 }

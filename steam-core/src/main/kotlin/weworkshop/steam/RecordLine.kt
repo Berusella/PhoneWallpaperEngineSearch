@@ -75,7 +75,7 @@ object RecordLine {
     /** Short type label for dense rows: "Application" -> "App". */
     fun typeLabel(type: String): String = if (type == "Application") "App" else type
 
-    /** Why an item probably can't be used in the Android app, or null (Scene and Video work). */
+    /** Why an item probably can't be used in the Android app, or null (Video works as it is, Scene after conversion). */
     fun phoneWarning(type: String?): String? = when (type) {
         "Web" -> "Web wallpapers are not listed as supported on Android and will probably not work."
         "Application" -> "Application wallpapers are Windows-only and will not work on Android."

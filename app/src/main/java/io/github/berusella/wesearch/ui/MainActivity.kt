@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
                 graph.favorites.clearMessage()
                 launchSafely { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
             },
+            openInWallpaperEngine = ::openInWallpaperEngine,
         )
 
         setContent {
@@ -169,6 +170,39 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Offers a converted .mpkg to the Wallpaper Engine app: ACTION_VIEW on a read-only content URI
+     * from our FileProvider, limited to that app's package. Whether the app takes a file this way
+     * is not documented; when no activity of it resolves, the caller shows the manual way
+     * (Import File in Wallpaper Engine). Returns true when an activity was started.
+     */
+    private fun openInWallpaperEngine(file: java.io.File): Boolean {
+        val uri = try {
+            androidx.core.content.FileProvider.getUriForFile(this, "$packageName.mpkg", file)
+        } catch (e: IllegalArgumentException) {
+            AppLog.i("Open in Wallpaper Engine: the file is outside the shared folder")
+            return false
+        }
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, MPKG_MIME)
+            .setPackage(WALLPAPER_ENGINE_PACKAGE)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        val resolved = packageManager.resolveActivity(intent, 0)
+        if (resolved == null) {
+            val installed = packageManager.getLaunchIntentForPackage(WALLPAPER_ENGINE_PACKAGE) != null
+            AppLog.i("Open in Wallpaper Engine: " + if (installed) "the app takes no file this way; showing Import File" else "the app is not installed")
+            return false
+        }
+        return try {
+            startActivity(intent)
+            AppLog.i("Open in Wallpaper Engine: handed the file to ${resolved.activityInfo?.name ?: "the app"}")
+            true
+        } catch (e: Exception) {
+            AppLog.i("Open in Wallpaper Engine failed (${e.javaClass.simpleName}); showing Import File")
+            false
+        }
+    }
+
     private fun copyText(label: String, text: String) {
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, text))
     }
@@ -218,6 +252,8 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val STEAM_PACKAGE = "com.valvesoftware.android.steam.community"
+        const val WALLPAPER_ENGINE_PACKAGE = "io.wallpaperengine.weclient"
+        const val MPKG_MIME = "application/octet-stream"
         const val MAX_CLIP_CHARS = 400_000
     }
 }

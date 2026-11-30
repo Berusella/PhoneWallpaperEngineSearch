@@ -100,7 +100,7 @@ object Filters {
     private val DAY_VALUES = DAYS.map { it.value }
     private val MATCH_VALUES = MATCH_MODES.map { it.value }
 
-    /** The Wallpaper Engine Android app supports Scene and Video wallpapers. */
+    /** The Wallpaper Engine Android app plays Video wallpapers, and Scene ones once converted (the app converts them). */
     val DEFAULT_STATE = FilterState(
         tags = linkedMapOf("Type:Scene" to TagValue.INC, "Type:Video" to TagValue.INC, "Age Rating:Everyone" to TagValue.INC),
     )

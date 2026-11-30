@@ -29,6 +29,21 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun sceneConversionSettings() {
+        // older files: on by default, Auto
+        file().writeText("""{"v":2,"layout":"g2"}""")
+        val old = SettingsStore(file()).load()
+        assertEquals(true, old.convertAfterDownload)
+        assertEquals(weworkshop.mpkg.Quality.AUTO, old.quality)
+        SettingsStore(file()).save(old.copy(convertAfterDownload = false, convertQuality = "quarter"))
+        val back = SettingsStore(file()).load()
+        assertFalse(back.convertAfterDownload)
+        assertEquals(weworkshop.mpkg.Quality.QUARTER, back.quality)
+        file().writeText("""{"v":2,"convertQuality":"tiny"}""")
+        assertEquals("auto", SettingsStore(file()).load().convertQuality)
+    }
+
+    @Test
     fun versionOneFileMigrates() {
         // What stages 3 to 5 wrote: one layout for Browse and Favorites.
         file().writeText("""{"v":1,"layout":"g2","showWebApp":true}""")

@@ -65,6 +65,7 @@ const val SETTINGS_FOLDER_TAG = "settings-folder"
 const val SETTINGS_FOLDER_SAVE_TAG = "settings-folder-save"
 const val SETTINGS_ANIMATE_TAG = "settings-animate"
 const val SETTINGS_SIGNIN_TAG = "settings-signin"
+const val SETTINGS_CONVERT_TAG = "settings-convert"
 
 /** Everything Settings shows; plain values, so screenshots drive it with fake data. */
 data class SettingsUi(
@@ -84,6 +85,8 @@ data class SettingsUi(
     val imageCacheBytes: Long?,
     val logLines: List<String>,
     val lastError: String?,
+    /** Where converted Scenes go (Download/WE-Mpkg). */
+    val mpkgFolder: String = "/storage/emulated/0/Download/WE-Mpkg",
 )
 
 /** What Settings can do. Implemented by MainActivity and AppRoot on top of the app graph. */
@@ -99,6 +102,8 @@ class SettingsActions(
     val setImageCacheMb: (Int) -> Unit = {},
     val clearImageCache: () -> Unit = {},
     val setAnimatePreviews: (Boolean) -> Unit = {},
+    val setConvertAfterDownload: (Boolean) -> Unit = {},
+    val setConvertQuality: (weworkshop.mpkg.Quality) -> Unit = {},
     val copyLog: () -> Unit = {},
     val clearLog: () -> Unit = {},
     val openRepo: () -> Unit = {},
@@ -108,7 +113,8 @@ const val REPO_URL = "https://github.com/Berusella/PhoneWallpaperEngineSearch"
 
 /**
  * Settings (DESIGN.md: sections split by hairlines, one title size, sentence labels, no cards):
- * Account, Download folder, Images, Previews, Wallpaper Engine on Android (facts), About and log.
+ * Account, Download folder, Scenes on the phone, Images, Previews, Wallpaper Engine on Android
+ * (facts), About and log.
  * [folderText]/[folderError]: the folder field's starting text and problem (screenshots).
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -133,13 +139,15 @@ fun SettingsScreen(
         Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
             Section("Account") { Account(ui, actions, onSignOut = { if (ui.activeDownloads > 0) confirmSignOut = true else actions.signOut() }) }
             Section("Download folder") { Folder(ui, actions, folderText, folderError) }
+            Section("Scenes on the phone") { Scenes(ui, actions) }
             Section("Images") { Images(ui, actions) }
             Section("Previews") {
                 SwitchRow("Animate previews", ui.settings.animatePreviews, actions.setAnimatePreviews, tag = SETTINGS_ANIMATE_TAG)
                 Help("When on, the detail screen plays an animated preview by itself. One plays at a time; grids always show still pictures.")
             }
             Section("Wallpaper Engine on Android") {
-                Fact("Scene and Video wallpapers play. Web and Application wallpapers do not.")
+                Fact("Scene wallpapers work on the phone after conversion (built in). Video wallpapers import as they are.")
+                Fact("Web and Application wallpapers do not work.")
                 Fact("Playback is silent.")
                 Fact("Video above 1920×1088 may stutter or show glitches on phones like this one.")
             }
@@ -249,6 +257,35 @@ private fun Folder(ui: SettingsUi, actions: SettingsActions, folderText: String?
         Help("The app needs it to create, replace and delete files in this folder.")
         Row2 { WeButton("Allow all files access", onClick = actions.openStorageSettings, kind = WeButtonKind.FILLED) }
     }
+}
+
+/**
+ * Scenes on the phone: the official Android app imports only .mpkg packages, so a downloaded
+ * Scene is converted (by default right after its download) at the chosen size.
+ */
+@Composable
+private fun Scenes(ui: SettingsUi, actions: SettingsActions) {
+    SwitchRow("Convert scenes after download", ui.settings.convertAfterDownload, actions.setConvertAfterDownload, tag = SETTINGS_CONVERT_TAG)
+    Help("Wallpaper Engine on the phone can't use a downloaded Scene as it is; it imports the converted file.")
+    Text("Size", style = WeType.body, color = WeColors.text2)
+    Column(Modifier.selectableGroup().offset(x = (-12).dp)) {
+        for (q in weworkshop.mpkg.Quality.entries) {
+            RadioRow(
+                when (q) {
+                    weworkshop.mpkg.Quality.AUTO -> "Auto (fits this screen)"
+                    weworkshop.mpkg.Quality.ORIGINAL -> "Original"
+                    weworkshop.mpkg.Quality.HALF -> "Half"
+                    weworkshop.mpkg.Quality.QUARTER -> "Quarter"
+                },
+                ui.settings.quality == q,
+                onClick = { actions.setConvertQuality(q) },
+            )
+        }
+    }
+    Help("Auto keeps the biggest picture at least as large as the screen. Smaller sizes use less memory and play more smoothly.")
+    Text("Saved to", style = WeType.body, color = WeColors.text2)
+    Text(ui.mpkgFolder, style = WeType.mono, color = WeColors.text)
+    Help("For your own use. Wallpaper Engine normally converts scenes on a PC and only for wallpapers whose authors allowed mobile use.")
 }
 
 @Composable

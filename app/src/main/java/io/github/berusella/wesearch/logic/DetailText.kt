@@ -17,8 +17,8 @@ import java.util.TimeZone
 object DetailText {
     const val SILENT_NOTE = "The Android app plays wallpapers without sound."
     const val PRESET_NOTE = "Preset: saved settings applied on top of another wallpaper."
-    const val SCENE_NOTE = "Scene wallpaper: supported on Android. Some effects may be dropped or run slowly; " +
-        "lower quality or the FPS limit in the Wallpaper Engine app if it stutters."
+    const val SCENE_NOTE = "Scene wallpaper: works on the phone after conversion (built in: Downloads, Convert for phone). " +
+        "Some effects may be dropped or run slowly; choose Half, or the FPS limit in the Wallpaper Engine app, if it stutters."
     const val ABOVE_1080P_LEAD = "Above 1080p:"
     const val ABOVE_1080P_TEXT = "plays on this phone but may be glitchy. Widescreen wallpapers can be repositioned " +
         "with Free alignment in the app."

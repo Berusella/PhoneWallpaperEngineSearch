@@ -32,11 +32,16 @@ data class LibraryEntry(
     val completedAt: Long?,
     /** Something to check before importing (Web, Application, unknown type, main file missing). */
     val phoneNote: String?,
+    /** A converted package for this id in `Download/WE-Mpkg` (Scenes), recognised by its file name. */
+    val converted: ConvertedFile? = null,
 ) {
     enum class State { COMPLETE, INCOMPLETE, FOUND_ON_DISK }
 
     val complete: Boolean get() = state != State.INCOMPLETE
 }
+
+/** A `<id> - <title>.mpkg` file in the converter's output folder. */
+data class ConvertedFile(val name: String, val path: String, val bytes: Long, val modifiedAt: Long)
 
 /** The Downloaded list: [loaded] once the folder has been read at least once. */
 data class LibraryState(
@@ -185,8 +190,24 @@ object Library {
         )
     }
 
-    /** Every item folder in [root], newest first (`library()`). [jobs] are the queue's records. */
-    fun scan(root: File, jobs: List<Job>): LibraryState {
+    /**
+     * Converted packages in [dir] by item id: plain files named `<id> - <title>.mpkg` or
+     * `<id>.mpkg` (the newest when there are several). Part files and other names are ignored.
+     */
+    fun convertedFiles(dir: File?): Map<Long, ConvertedFile> {
+        if (dir == null || !dir.isDirectory) return emptyMap()
+        val out = HashMap<Long, ConvertedFile>()
+        for (f in dir.listFiles().orEmpty()) {
+            val id = weworkshop.mpkg.OutputNames.idOf(f.name) ?: continue
+            if (Files.isSymbolicLink(f.toPath()) || !f.isFile) continue
+            val c = ConvertedFile(f.name, f.path, f.length(), f.lastModified())
+            if ((out[id]?.modifiedAt ?: Long.MIN_VALUE) < c.modifiedAt) out[id] = c
+        }
+        return out
+    }
+
+    /** Every item folder in [root], newest first (`library()`). [jobs] are the queue's records; [mpkgDir] the converter's output folder. */
+    fun scan(root: File, jobs: List<Job>, mpkgDir: File? = null): LibraryState {
         if (!root.isDirectory) return LibraryState(loaded = true)
         val base = try {
             root.canonicalFile
@@ -196,13 +217,18 @@ object Library {
         val names = base.list()
             ?: return LibraryState(loaded = true, problem = "Can't read the download folder. Allow All files access, then try again.")
         val byId = jobs.associateBy { it.id }
+        val converted = try {
+            convertedFiles(mpkgDir)
+        } catch (_: Exception) {
+            emptyMap()
+        }
         val items = names
             .filter { ID_RE.matches(it) && Files.isDirectory(File(base, it).toPath(), LinkOption.NOFOLLOW_LINKS) }
             .mapNotNull { n ->
                 val id = n.toLongOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
                 val dir = resolveItemDir(base, n) ?: return@mapNotNull null
                 try {
-                    entry(id, dir, byId[id])
+                    entry(id, dir, byId[id]).copy(converted = converted[id])
                 } catch (_: Exception) {
                     null
                 }

@@ -28,6 +28,17 @@ enum class CodeKind { DEVICE, EMAIL }
 /** The foreground notification, or null when nothing needs to stay alive. */
 data class ForegroundStatus(val title: String, val text: String, val fraction: Float?, val downloads: Boolean = false) {
     companion object {
+        /** A Scene conversion runs or waits: "Converting for the phone", "<title> · texture 3 of 6". */
+        fun converting(c: io.github.berusella.wesearch.convert.ConversionsState): ForegroundStatus? {
+            val r = c.running
+            if (r == null) {
+                val next = c.queued.firstOrNull() ?: return null
+                return ForegroundStatus("Converting for the phone", "${next.title.ifBlank { "Item ${next.id}" }} · waiting", null)
+            }
+            val name = r.request.title.ifBlank { "Item ${r.request.id}" }
+            return ForegroundStatus("Converting for the phone", "$name · ${if (r.cancelling) "cancelling" else r.progress.text}", r.progress.fraction)
+        }
+
         /**
          * Downloads first ("Downloading 2 of 5", "<title> · 45%"), then an interactive sign-in.
          * Null when no job runs or waits to run and no sign-in waits for the user.
