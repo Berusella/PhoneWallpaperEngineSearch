@@ -59,12 +59,14 @@ fun WeTextField(
 ) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label, style = WeType.body, color = WeColors.text2, modifier = Modifier.clearAndSetSemantics { })
-        val style = (if (mono) WeType.mono.copy(fontSize = WeType.input.fontSize, lineHeight = WeType.input.lineHeight) else WeType.input)
+        // Paths (mono) wrap over up to three lines so the whole folder is visible.
+        val style = (if (mono) WeType.mono.copy(fontSize = WeType.body.fontSize, lineHeight = WeType.body.lineHeight) else WeType.input)
             .copy(color = if (enabled) WeColors.text else WeColors.text2)
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
-            singleLine = true,
+            singleLine = !mono,
+            maxLines = if (mono) 3 else 1,
             enabled = enabled,
             textStyle = style,
             cursorBrush = SolidColor(WeColors.accent),
