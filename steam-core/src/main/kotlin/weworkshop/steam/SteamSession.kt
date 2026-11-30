@@ -17,6 +17,8 @@ import `in`.dragonbra.javasteam.rpc.service.PublishedFile
 import `in`.dragonbra.javasteam.steam.handlers.steamunifiedmessages.SteamUnifiedMessages
 import `in`.dragonbra.javasteam.steam.steamclient.AsyncJobFailedException
 import `in`.dragonbra.javasteam.steam.steamclient.SteamClient
+import `in`.dragonbra.javasteam.steam.steamclient.configuration.SteamConfiguration
+import `in`.dragonbra.javasteam.steam.discovery.ServerQuality
 import `in`.dragonbra.javasteam.steam.steamclient.callbackmgr.CallbackManager
 import `in`.dragonbra.javasteam.steam.steamclient.callbackmgr.CallbackMsg
 import `in`.dragonbra.javasteam.steam.steamclient.callbacks.ConnectedCallback
@@ -58,9 +60,17 @@ data class WorkshopItemInfo(
  *
  * Nothing here prints or stores secrets; the refresh token is returned to the caller.
  */
-class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
+class SteamSession(
+    private val log: (String) -> Unit = {},
+    /**
+     * Shared by the sessions of one process (the app), so the CM server list and its
+     * bad-server marks carry over: a connect that timed out makes the next session pick
+     * another server. Null: JavaSteam's default, a fresh list per session (CLI).
+     */
+    configuration: SteamConfiguration? = null,
+) : Closeable {
 
-    val client = SteamClient()
+    val client = if (configuration != null) SteamClient(configuration) else SteamClient()
     private val manager = CallbackManager(client)
     private val steamUser: SteamUser = requireNotNull(client.getHandler(SteamUser::class.java))
 
@@ -116,8 +126,23 @@ class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
     /** Connects to a CM server picked by JavaSteam (it fetches the server list over HTTPS first). */
     fun connect(timeoutSec: Long = 30) {
         log("connecting to Steam...")
-        client.connect()
-        await(connected, timeoutSec, "connect to Steam")
+        // Pick the server ourselves (the same choice JavaSteam's connect() makes) so a
+        // server that doesn't answer in time can be marked bad for the next attempt.
+        val server = try {
+            client.servers.getNextServerCandidate(client.configuration.protocolTypes)
+        } catch (e: Exception) {
+            null // no server list (offline?): JavaSteam's own connect() reports it as a disconnect
+        }
+        if (server != null) client.connect(server) else client.connect()
+        try {
+            await(connected, timeoutSec, "connect to Steam")
+        } catch (e: IOException) {
+            if (server != null && !connected.isDone) {
+                runCatching { client.servers.tryMark(server.endpoint, server.protocolTypes, ServerQuality.BAD) }
+                log("no answer from ${server.endpoint}; marked it as bad")
+            }
+            throw e
+        }
         log("connected to ${client.currentEndpoint}")
     }
 
