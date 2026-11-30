@@ -1,11 +1,13 @@
 package io.github.berusella.wesearch.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.unit.dp
 
 /** Maps the tokens onto a Material 3 dark scheme, so stock components pick them up too. */
@@ -52,5 +54,8 @@ fun WeTheme(content: @Composable () -> Unit) {
         large = RoundedCornerShape(6.dp),
         extraLarge = RoundedCornerShape(6.dp),
     )
-    MaterialTheme(colorScheme = colors, typography = type, shapes = shapes, content = content)
+    MaterialTheme(colorScheme = colors, typography = type, shapes = shapes) {
+        // Text outside a Surface would otherwise default to black on the dark background.
+        CompositionLocalProvider(LocalContentColor provides WeColors.text, content = content)
+    }
 }

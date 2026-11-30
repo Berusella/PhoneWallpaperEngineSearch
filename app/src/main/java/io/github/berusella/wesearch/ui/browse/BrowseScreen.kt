@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
@@ -120,6 +121,8 @@ fun BrowseScreen(
     Column(modifier.fillMaxSize().background(WeColors.bg)) {
         BrowseBar(filter, search, actions)
         val items = results.items
+        // Stays on screen (the count line scrolls away): the grid is the saved one.
+        if (items.isNotEmpty() && link is LinkState.Offline) OfflineBanner(actions.onRetry)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 items.isNotEmpty() -> PullToRefreshBox(
@@ -336,7 +339,6 @@ private fun CountLine(results: BrowseResults, link: LinkState) {
         else -> RecordLine.compactNumber(total) + " results"
     }
     val status = when {
-        link is LinkState.Offline && (results.restored || results.error != null) -> "Offline, showing saved results"
         link is LinkState.Connecting && (results.restored || results.loading) -> "Connecting to Steam…"
         results.restored && results.refreshing -> "Saved results, checking for new ones…"
         else -> null
@@ -374,6 +376,9 @@ private fun FirstLoad(link: LinkState) {
     Column(
         Modifier
             .fillMaxSize()
+            .clipToBounds()
+            // Rows keep their natural height; the ones below the fold are simply cut off.
+            .verticalScroll(rememberScrollState(), enabled = false)
             .padding(horizontal = WeSpacing.gutter)
             .semantics { contentDescription = "Loading" },
     ) {
@@ -409,7 +414,7 @@ private fun StateBox(title: String, text: String, content: @Composable () -> Uni
 @Composable
 private fun FirstLoadError(error: String, link: LinkState, onRetry: () -> Unit) {
     if (link is LinkState.Offline) {
-        StateBox("Can't reach Steam", "Check the internet connection. The app tries again by itself ($error).") {
+        StateBox("Can't reach Steam", "Check the internet connection. The app tries again by itself (${link.reason}).") {
             WeButton("Retry", onClick = onRetry, kind = WeButtonKind.PRIMARY)
         }
     } else {
@@ -438,5 +443,22 @@ private fun EmptyResults(filter: FilterState, actions: BrowseActions) {
     StateBox("No results", "Change the search or go back to the default filters.") {
         if (filter.q.isNotBlank()) WeButton("Clear search", onClick = actions.onClearSearch, kind = WeButtonKind.FILLED)
         WeButton("Defaults", onClick = actions.onDefaults, kind = WeButtonKind.FILLED)
+    }
+}
+
+/** Full-width warn-tint banner (DESIGN.md): offline, the grid shows saved results. */
+@Composable
+private fun OfflineBanner(onRetry: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(WeColors.warnTint)
+            .padding(start = WeSpacing.row),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(WeIcons.cloudOff, contentDescription = null, tint = WeColors.warn, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(WeSpacing.gutter))
+        Text("Offline. Showing saved results.", style = WeType.body, color = WeColors.text, modifier = Modifier.weight(1f))
+        WeButton("Retry", onClick = onRetry, kind = WeButtonKind.TEXT)
     }
 }
