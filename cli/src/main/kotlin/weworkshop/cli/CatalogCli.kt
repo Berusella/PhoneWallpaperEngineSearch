@@ -183,8 +183,8 @@ object CatalogCli {
 
     private suspend fun friendsNames(s: SteamSession, ids: List<Long>): Map<Long, String> {
         val got = ConcurrentHashMap<Long, String>()
-        val sub = s.subscribe(PersonaStateCallback::class.java) { cb ->
-            val name = cb.name
+        val sub = s.subscribe(PersonaStateCallback::class.java) { cb: PersonaStateCallback ->
+            val name = cb.playerName
             if (!name.isNullOrEmpty()) got[cb.friendId.convertToUInt64()] = name
         }
         try {
