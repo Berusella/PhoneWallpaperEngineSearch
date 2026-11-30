@@ -1,0 +1,74 @@
+package io.github.berusella.wesearch.steam
+
+import `in`.dragonbra.javasteam.steam.handlers.steamapps.License
+import `in`.dragonbra.javasteam.steam.steamclient.configuration.SteamConfiguration
+import weworkshop.steam.AuthListener
+import weworkshop.steam.CmCatalog
+import weworkshop.steam.CredentialsAuthFlow
+import weworkshop.steam.LogOnOutcome
+import weworkshop.steam.SteamSession
+import weworkshop.steam.WorkshopCatalog
+import java.io.Closeable
+import java.util.concurrent.CompletableFuture
+
+/**
+ * One Steam connection as [SteamConnection] sees it. The real one wraps [SteamSession]; JVM
+ * tests use a scripted fake. Blocking methods run on an IO thread (runInterruptible).
+ */
+interface SessionHandle : Closeable {
+    fun connect(timeoutSec: Long)
+    fun logOnAnonymous(timeoutSec: Long): LogOnOutcome
+    fun logOnWithToken(accountName: String, refreshToken: String, timeoutSec: Long): LogOnOutcome
+    fun awaitLicenses(timeoutSec: Long): List<License>
+    val isLoggedOn: Boolean
+
+    /** Completes with true when we closed the connection, false when Steam or the network did. */
+    fun whenDisconnected(): CompletableFuture<Boolean>
+
+    /** Workshop queries on this connection (no Web API key). */
+    val catalog: WorkshopCatalog
+
+    /** The password sign-in (Steam Guard) on this connection. */
+    fun credentialsFlow(username: String, password: CharArray, deviceName: String, preferCode: Boolean, listener: AuthListener): CredentialsAuthFlow
+
+    /** The JavaSteam session, for the downloader; null in tests. */
+    val steam: SteamSession?
+}
+
+fun interface SessionFactory {
+    fun create(): SessionHandle
+}
+
+/** [SessionHandle] over a real [SteamSession]. */
+class SteamSessionHandle(log: (String) -> Unit, configuration: SteamConfiguration?) : SessionHandle {
+    override val steam = SteamSession(log, configuration)
+    override val catalog: WorkshopCatalog by lazy { CmCatalog(steam) }
+
+    override fun connect(timeoutSec: Long) = steam.connect(timeoutSec)
+    override fun logOnAnonymous(timeoutSec: Long) = steam.logOnAnonymous(timeoutSec)
+    override fun logOnWithToken(accountName: String, refreshToken: String, timeoutSec: Long) =
+        steam.logOnWithRefreshToken(accountName, refreshToken, timeoutSec, loginId = SteamConnection.LOGIN_ID)
+    override fun awaitLicenses(timeoutSec: Long): List<License> = steam.awaitLicenses(timeoutSec)
+    override val isLoggedOn: Boolean get() = steam.isLoggedOn
+    override fun whenDisconnected(): CompletableFuture<Boolean> = steam.whenDisconnected()
+    override fun credentialsFlow(username: String, password: CharArray, deviceName: String, preferCode: Boolean, listener: AuthListener) =
+        steam.credentialsFlow(username, password, deviceName, preferCode, listener)
+    override fun close() = steam.close()
+}
+
+/** Where the refresh token lives: [TokenStore] in the app, a map in tests. */
+interface LoginStore {
+    fun exists(): Boolean
+
+    /** Null when nothing is saved. Throws when a saved login can't be read. */
+    fun load(): SavedLogin?
+    fun save(login: SavedLogin)
+    fun delete()
+}
+
+class KeystoreLoginStore(private val store: TokenStore) : LoginStore {
+    override fun exists() = store.exists()
+    override fun load() = store.load()
+    override fun save(login: SavedLogin) = store.save(login)
+    override fun delete() = store.delete()
+}

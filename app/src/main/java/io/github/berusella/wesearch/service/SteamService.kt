@@ -25,8 +25,9 @@ import kotlinx.coroutines.launch
 /**
  * Keeps the process in the foreground while a password sign-in or a download runs, so
  * Android doesn't kill it or cut its network while the user is in the Steam app approving
- * the sign-in, or has the screen off. The work itself runs in [SteamRepository]; this
- * service only mirrors [SteamRepository.foreground] into a notification (with Cancel) and
+ * the sign-in, or has the screen off. The work itself runs in the app graph (SteamConnection,
+ * SingleDownload); this service only mirrors [io.github.berusella.wesearch.AppGraph.foreground]
+ * into a notification (with Cancel) and
  * stops itself when that becomes null.
  */
 class SteamService : Service() {
@@ -36,7 +37,7 @@ class SteamService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val repo = (application as WeApp).repository
+        val repo = (application as WeApp).graph
         if (intent?.action == ACTION_CANCEL) {
             AppLog.i("Cancel tapped in the notification")
             repo.cancelAll()
@@ -70,7 +71,7 @@ class SteamService : Service() {
     /** Android 15+ limits dataSync services to 6 hours a day; stop cleanly if we ever hit it. */
     override fun onTimeout(startId: Int, fgsType: Int) {
         AppLog.i("Foreground service time limit reached; cancelling")
-        (application as WeApp).repository.cancelAll()
+        (application as WeApp).graph.cancelAll()
         stopSelf()
     }
 

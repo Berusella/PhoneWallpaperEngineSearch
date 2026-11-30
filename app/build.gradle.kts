@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.roborazzi)
 }
 
@@ -11,7 +12,7 @@ plugins {
 val keystoreFile: String? = System.getenv("ANDROID_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
 // Every CI run gets a higher versionCode (the workflow run number), so each APK installs as an
 // update of the last. Runs on other branches use up numbers too, so versionName shows the same
-// number instead of counting builds: 0.3.<run> is the APK from run <run>.
+// number instead of counting builds: 0.4.<run> is the APK from run <run> (0.4: Browse, stage 2).
 val ciVersionCode: Int = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
 
 android {
@@ -25,7 +26,7 @@ android {
         minSdk = 30
         targetSdk = 36
         versionCode = ciVersionCode
-        versionName = "0.3.$ciVersionCode"
+        versionName = "0.4.$ciVersionCode"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -111,9 +112,17 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.kotlinx.coroutines)
+    // results-cache.json (and later favorites, presets, jobs): plain JSON files.
+    implementation(libs.kotlinx.serialization.json)
+    // Thumbnails: OkHttp is already in the graph through JavaSteam. No coil-gif: the grid
+    // decodes only the first frame of a GIF preview.
+    implementation(libs.coil.compose)
+    implementation(libs.coil.network.okhttp)
 
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(platform(libs.androidx.compose.bom))
     testImplementation(libs.androidx.compose.ui.test.junit4)
     testImplementation(libs.androidx.test.junit)
@@ -128,6 +137,8 @@ dependencies {
     androidTestImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.junit)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }
 
 // The apk job runs the plain unit tests with -PskipScreenshots; the screenshots job records

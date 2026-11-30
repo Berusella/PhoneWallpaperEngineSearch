@@ -3,17 +3,20 @@ package io.github.berusella.wesearch
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.Context
 import android.os.Build
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
 import `in`.dragonbra.javasteam.util.log.LogManager
 import io.github.berusella.wesearch.log.AppLog
 import io.github.berusella.wesearch.log.CrashHandler
 import io.github.berusella.wesearch.log.JavaSteamLogBridge
 import io.github.berusella.wesearch.steam.CryptoSetup
-import io.github.berusella.wesearch.steam.SteamRepository
-import io.github.berusella.wesearch.steam.TokenStore
+import io.github.berusella.wesearch.ui.images.Thumbnails
 
-class WeApp : Application() {
-    lateinit var repository: SteamRepository
+class WeApp : Application(), SingletonImageLoader.Factory {
+    lateinit var graph: AppGraph
         private set
 
     override fun onCreate() {
@@ -32,10 +35,15 @@ class WeApp : Application() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL_WORK, "Sign-in and downloads", NotificationManager.IMPORTANCE_LOW),
         )
-        repository = SteamRepository(this, TokenStore(this))
+        graph = AppGraph(this)
     }
+
+    /** Coil's process-wide loader: OkHttp, 250 MB disk cache, memory cache, static thumbnails. */
+    override fun newImageLoader(context: PlatformContext): ImageLoader = Thumbnails.newImageLoader(context)
 
     companion object {
         const val CHANNEL_WORK = "work"
+
+        fun graph(context: Context): AppGraph = (context.applicationContext as WeApp).graph
     }
 }
