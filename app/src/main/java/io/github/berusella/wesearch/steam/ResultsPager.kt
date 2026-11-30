@@ -31,8 +31,8 @@ data class BrowseResults(
     val refreshing: Boolean = false,
     /** Showing the results saved on disk, not yet confirmed by Steam. */
     val restored: Boolean = false,
-    /** The size limit of what is on screen (MB), null for Any; [total] doesn't account for it. */
-    val maxSizeMb: Int? = null,
+    /** The size limit of what is on screen (MB), null for none; [total] doesn't account for it. */
+    val maxSizeMb: Double? = null,
     /** Items the size limit left out so far (de-duplicated). */
     val hidden: Int = 0,
     /**
@@ -50,10 +50,11 @@ data class BrowseResults(
  * after 3 pages that add nothing new. Page boundaries are kept for the trimmed disk cache.
  *
  * The size limit ([FilterState.maxSizeMb]) is applied here, because Steam can't filter by
- * size: each Steam page is split into shown and hidden items. One load (first page or a
- * load-more) keeps asking for the next Steam page until it has added [perPage] shown items,
- * Steam has no more, or it has asked for [MAX_EXTRA_PAGES] pages beyond the first; then it
- * stops with [BrowseResults.paused] so an all-too-big catalogue never loops. Every Steam page
+ * size: each Steam page ([Filters.LIMITED_PER_PAGE] items under a limit) is split into shown
+ * and hidden items. One load (first page or a load-more) keeps asking for the next Steam page
+ * until it has added [perPage] shown items, Steam has no more, or it has asked for
+ * [MAX_EXTRA_PAGES] pages beyond the first; then it stops with [BrowseResults.paused] (the
+ * grid offers Load more) so an all-too-big catalogue never loops. Every Steam page
  * gets its own page mark, so the cursor always points right after what was looked at.
  *
  * Call from one thread (the main thread in the app); requests run on the repository's IO
@@ -76,7 +77,7 @@ class ResultsPager(
     private var query: WorkshopQuery? = null
     /** The Steam query's identity (no size limit): the page cache key. */
     private var steamKey: String = ""
-    private var maxMb: Int? = null
+    private var maxMb: Double? = null
     /** Ids the size limit left out, so a duplicate on a later page isn't counted twice. */
     private val hiddenIds = HashSet<Long>()
     private var cursor: String? = WorkshopQuery.FIRST_CURSOR
@@ -100,7 +101,9 @@ class ResultsPager(
         job?.cancel()
         job = null
         filter = f
-        query = Filters.toWorkshopQuery(f, perPage)
+        // Under a size limit Steam pages hold 100 items (most of them may be too big); the
+        // load still stops once [perPage] items are on screen.
+        query = Filters.toWorkshopQuery(f, if (f.maxSizeMb != null) Filters.LIMITED_PER_PAGE else perPage)
         steamKey = Filters.steamKey(f)
         maxMb = f.maxSizeMb
         hiddenIds.clear()
@@ -133,7 +136,7 @@ class ResultsPager(
         loadNext()
     }
 
-    /** "Keep looking" after a load stopped at the size cap: the next round of Steam pages. */
+    /** "Load more" after a load stopped at the size cap: the next round of Steam pages. */
     fun continueLoading() {
         val s = _state.value
         if (!s.paused || s.loading || s.refreshing || !s.hasMore) return

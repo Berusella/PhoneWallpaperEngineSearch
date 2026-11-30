@@ -26,7 +26,7 @@ enum class TagValue {
  * [prev] remembers what a quick toggle replaced in its group, so turning it off restores
  * it; it never affects the query. [maxSizeMb] is the app's own addition (the web app has no
  * size filter and ignores the key): the largest file size shown, in MB of 1,000,000 bytes
- * (as tiles print sizes); null is Any. Steam can't filter by size, so [SizeFilter] applies it
+ * (as tiles print sizes), decimals allowed (0.5); null is no limit. Steam can't filter by size, so [SizeFilter] applies it
  * to each page as it arrives.
  */
 @Serializable
@@ -37,7 +37,7 @@ data class FilterState(
     val match: String = "group",
     val tags: Map<String, TagValue> = emptyMap(),
     val prev: Map<String, Map<String, TagValue>> = emptyMap(),
-    val maxSizeMb: Int? = null,
+    val maxSizeMb: Double? = null,
 )
 
 /** A sort option of the web app's SORTS table. */
@@ -53,6 +53,12 @@ object Filters {
     const val DEFAULT_SORT = "popular"
     const val DEFAULT_DAYS = "7"
     const val PER_PAGE = 30
+
+    /**
+     * Steam page size under a size limit: most items of a small limit are larger, so each
+     * request brings 100 (the most the CM connection was measured with, 50 to 80 KB a page).
+     */
+    const val LIMITED_PER_PAGE = 100
     const val MAX_QUERY = 200
 
     val SORTS = listOf(
@@ -176,7 +182,7 @@ object Filters {
                 if (out.isNotEmpty()) prev[g] = out
             }
         }
-        val maxSizeMb = raw.maxSizeMb?.takeIf { it in SizeFilter.MIN_MB..SizeFilter.MAX_MB }
+        val maxSizeMb = SizeFilter.clean(raw.maxSizeMb)
         return normalizeState(FilterState(q, sort, days, match, tags, prev, maxSizeMb))
     }
 
@@ -260,10 +266,16 @@ object Filters {
      * limit, so the saved results only come back for the same search with the same limit.
      */
     fun queryKey(state: FilterState): String =
-        steamKey(state) + (state.maxSizeMb?.let { "&max_mb=$it" } ?: "")
+        buildSearchParams(state, "*", PER_PAGE) + (state.maxSizeMb?.let { "&max_mb=" + SizeFilter.number(it) } ?: "")
 
-    /** Identity of the Steam query alone (no size limit): the page cache shares pages across limits. */
-    fun steamKey(state: FilterState): String = buildSearchParams(state, "*", PER_PAGE)
+    /** Steam's page size for [state]: [LIMITED_PER_PAGE] under a size limit. */
+    fun steamPerPage(state: FilterState): Int = if (state.maxSizeMb != null) LIMITED_PER_PAGE else PER_PAGE
+
+    /**
+     * Identity of the Steam query alone (the page cache key): the same for every size limit,
+     * so changing the limit reuses the pages already fetched.
+     */
+    fun steamKey(state: FilterState): String = buildSearchParams(state, "*", steamPerPage(state))
 
     /** application/x-www-form-urlencoded, as URLSearchParams.toString() writes it. */
     private fun formEncode(s: String): String = URLEncoder.encode(s, Charsets.UTF_8.name())
@@ -297,8 +309,8 @@ data class RawFilterState(
     val match: String? = null,
     val tags: Map<String, String>? = null,
     val prev: Map<String, Map<String, String>>? = null,
-    /** Missing in the web app's files and in files from before the size filter: Any. */
-    val maxSizeMb: Int? = null,
+    /** Missing in the web app's files and in files from before the size filter: no limit. */
+    val maxSizeMb: Double? = null,
 ) {
     companion object {
         fun of(s: FilterState) = RawFilterState(

@@ -164,11 +164,11 @@ class ScreenScreenshotTest {
 
     // ---- size limit ------------------------------------------------------------------------
 
-    /** Up to 250 MB with Anime excluded: the chip, and the count line saying what Steam's total counts. */
-    private val sized: FilterState = Filters.setTag(def, "Genre:Anime", TagValue.EXC).copy(maxSizeMb = 250)
+    /** Up to 25 MB with Anime excluded: the chip, and the count line saying what Steam's total counts. */
+    private val sized: FilterState = Filters.setTag(def, "Genre:Anime", TagValue.EXC).copy(maxSizeMb = 25.0)
     private val sizedResults = loaded.copy(
-        key = Filters.queryKey(sized), items = BrowseFixtures.items.filter { it.fileSize <= 250_000_000 },
-        total = 4_812, maxSizeMb = 250, hidden = 12,
+        key = Filters.queryKey(sized), items = BrowseFixtures.items.filter { it.fileSize <= 25_000_000 },
+        total = 4_812, maxSizeMb = 25.0, hidden = 17,
     )
 
     @Test
@@ -184,17 +184,17 @@ class ScreenScreenshotTest {
     @Test
     @Config(qualifiers = W360)
     fun browseSizeNothingYet360() = capture("21_browse_size_nothing_yet_360") {
-        val f = def.copy(maxSizeMb = 50)
-        Browse(BrowseResults(key = Filters.queryKey(f), total = 1_733_393, hasMore = true, maxSizeMb = 50, hidden = 180, paused = true), filter = f)
+        val f = def.copy(maxSizeMb = 0.5)
+        Browse(BrowseResults(key = Filters.queryKey(f), total = 1_733_393, hasMore = true, maxSizeMb = 0.5, hidden = 600, paused = true), filter = f)
     }
 
     @Test
     @Config(qualifiers = W360)
     fun browseSizeKeepLooking360() = capture("22_browse_size_keep_looking_360") {
-        val f = def.copy(maxSizeMb = 50)
-        val small = BrowseFixtures.items.filter { it.fileSize <= 50_000_000 }
+        val f = def.copy(maxSizeMb = 5.0)
+        val small = BrowseFixtures.items.filter { it.fileSize <= 5_000_000 }
         Browse(
-            BrowseResults(key = Filters.queryKey(f), items = small, total = 1_733_393, hasMore = true, maxSizeMb = 50, hidden = 171, paused = true),
+            BrowseResults(key = Filters.queryKey(f), items = small, total = 1_733_393, hasMore = true, maxSizeMb = 5.0, hidden = 597, paused = true),
             filter = f, firstIndex = small.size,
         )
     }
@@ -202,8 +202,8 @@ class ScreenScreenshotTest {
     @Test
     @Config(qualifiers = W360)
     fun browseSizeAllLarger360() = capture("23_browse_size_all_larger_360") {
-        val f = def.copy(q = "4k ocean", maxSizeMb = 50)
-        Browse(BrowseResults(key = Filters.queryKey(f), total = 7, hasMore = false, maxSizeMb = 50, hidden = 7), filter = f)
+        val f = def.copy(q = "4k ocean", maxSizeMb = 5.0)
+        Browse(BrowseResults(key = Filters.queryKey(f), total = 7, hasMore = false, maxSizeMb = 5.0, hidden = 7), filter = f)
     }
 
     // ---- chips, layouts -------------------------------------------------------------------

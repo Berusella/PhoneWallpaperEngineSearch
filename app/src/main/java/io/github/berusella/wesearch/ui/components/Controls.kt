@@ -208,30 +208,6 @@ fun QuickToggle(label: String, on: Boolean, onClick: () -> Unit, modifier: Modif
     }
 }
 
-/**
- * One option of a single choice shown as chips (the filter sheet's File size): selected = a
- * check, accent outline, weak accent fill and an accent 600 label (not colour alone).
- */
-@Composable
-fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    ChipFace(
-        onClick = onClick,
-        modifier = modifier,
-        outline = if (selected) WeColors.accent else WeColors.lineStrong,
-        fill = if (selected) WeColors.accentWeak else Color.Transparent,
-        role = Role.RadioButton,
-        state = if (selected) "Selected" else "Not selected",
-    ) {
-        if (selected) Icon(WeIcons.check, contentDescription = null, tint = WeColors.accent, modifier = Modifier.size(16.dp))
-        Text(
-            label,
-            style = if (selected) WeType.strong else WeType.body,
-            color = if (selected) WeColors.accent else WeColors.text,
-            maxLines = 1,
-        )
-    }
-}
-
 /** The sort menu's button: current choice plus a caret; the label ellipsizes at [maxLabelWidth]. */
 @Composable
 fun SortChip(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, maxLabelWidth: androidx.compose.ui.unit.Dp = 140.dp) {

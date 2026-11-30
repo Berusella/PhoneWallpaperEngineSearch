@@ -239,7 +239,7 @@ class BrowseViewModel(
 
     fun onDraftMatch(match: String) = draftHolder.setMatch(match)
 
-    fun onDraftMaxSize(maxMb: Int?) = draftHolder.setMaxSize(maxMb)
+    fun onDraftMaxSize(maxMb: Double?) = draftHolder.setMaxSize(maxMb)
 
     fun onDraftClearAll() = draftHolder.clearAll()
 
@@ -304,7 +304,7 @@ class BrowseViewModel(
 
     fun loadMore() = pager.loadMore()
 
-    /** "Keep looking": more Steam pages after a load stopped at the size limit's cap. */
+    /** "Load more" under a size limit: more Steam pages after a load stopped at the size limit's cap. */
     fun continueLoading() = pager.continueLoading()
 
     fun retry() = pager.retry()

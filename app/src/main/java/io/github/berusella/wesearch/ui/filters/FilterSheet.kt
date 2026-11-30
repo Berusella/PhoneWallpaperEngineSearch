@@ -1,15 +1,12 @@
 package io.github.berusella.wesearch.ui.filters
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -79,8 +76,8 @@ import io.github.berusella.wesearch.logic.Presets
 import io.github.berusella.wesearch.logic.SizeFilter
 import io.github.berusella.wesearch.logic.TagRowModel
 import io.github.berusella.wesearch.logic.TagValue
-import io.github.berusella.wesearch.ui.components.ChoiceChip
 import io.github.berusella.wesearch.ui.components.PresetChip
+import io.github.berusella.wesearch.ui.components.WeTextField
 import io.github.berusella.wesearch.ui.components.TriState
 import io.github.berusella.wesearch.ui.components.TriStateTagRow
 import io.github.berusella.wesearch.ui.components.WeButton
@@ -97,7 +94,7 @@ class FilterSheetActions(
     val onCycle: (String) -> Unit = {},
     val onMatch: (String) -> Unit = {},
     /** File size: at most this many MB, null for Any. */
-    val onMaxSize: (Int?) -> Unit = {},
+    val onMaxSize: (Double?) -> Unit = {},
     val onShowWebApp: (Boolean) -> Unit = {},
     val onClearAll: () -> Unit = {},
     val onDefaults: () -> Unit = {},
@@ -133,8 +130,7 @@ const val TAG_FIND_TAG = "tag-find"
 const val SHEET_LIST_TAG = "sheet-list"
 const val FILTER_APPLY_TAG = "filter-apply"
 const val SIZE_CUSTOM_TAG = "size-custom"
-/** A File size choice: "size-any", "size-50", ... */
-fun sizeChoiceTag(mb: Int?) = "size-" + (mb?.toString() ?: "any")
+const val SIZE_CLEAR_TAG = "size-clear"
 fun tagRowTag(key: String) = "tag-$key"
 
 /**
@@ -469,106 +465,82 @@ private fun WebAppSwitch(on: Boolean, onChange: (Boolean) -> Unit) {
 }
 
 /**
- * File size: Any, 50 MB to 1 GB, or a custom number of MB typed in the last field of the row.
- * Typing drives the value as it goes (an empty field is Any); a choice or Clear all empties
- * the field again. Steam can't filter by size, so the note says what happens instead.
+ * File size: one field, "Maximum size (MB)"; empty is no limit. Typing drives the draft as it
+ * goes; a wrong entry (0, negative, not a number) keeps the last good value and says why
+ * under the field; × empties it. Clear all and Defaults empty it too. Steam can't filter by
+ * size, so the note says what happens instead.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SizeSection(maxMb: Int?, onMaxSize: (Int?) -> Unit) {
+private fun SizeSection(maxMb: Double?, onMaxSize: (Double?) -> Unit) {
     var text by remember { mutableStateOf("") }
-    val custom = maxMb != null && maxMb !in SizeFilter.CHOICES
-    val parsed = SizeFilter.parseCustom(text)
+    val parsed = SizeFilter.parse(text)
     val shown = when {
-        text.isNotEmpty() && parsed == maxMb -> text // the field is what set the value (also "50")
-        custom -> maxMb.toString() // a custom value from the committed filter or a preset
-        parsed == null -> text // empty, or a wrong entry being corrected
-        else -> "" // an older entry, replaced by a choice, Clear all or Defaults
+        parsed is SizeFilter.Parsed.Value && parsed.mb == maxMb -> text // the field set the value ("5.0" stays as typed)
+        parsed is SizeFilter.Parsed.Invalid -> text // a wrong entry being corrected (the last good value stays)
+        maxMb != null -> SizeFilter.number(maxMb) // from the committed filter or a preset
+        else -> "" // empty, or an older entry undone by Clear all or Defaults
     }
-    val invalid = shown.isNotEmpty() && SizeFilter.parseCustom(shown) == null
-    val fieldActive = shown.isNotEmpty() && !invalid
+    val problem = (SizeFilter.parse(shown) as? SizeFilter.Parsed.Invalid)?.message
     Column(Modifier.fillMaxWidth()) {
         HorizontalDivider(thickness = WeSpacing.hairline, color = WeColors.line, modifier = Modifier.padding(top = WeSpacing.row))
         SectionTitle("File size")
         Note(
-            "Larger items are left out as results load. Items without a size stay.",
-            Modifier.padding(horizontal = WeSpacing.section),
+            "Larger items are left out as results load. Items without a size stay. Empty means no limit.",
+            Modifier.padding(start = WeSpacing.section, end = WeSpacing.section, bottom = WeSpacing.gutter),
         )
-        FlowRow(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = WeSpacing.section, end = WeSpacing.section, top = 4.dp)
-                .selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            val options: List<Int?> = listOf(null) + SizeFilter.CHOICES
-            for (mb in options) {
-                ChoiceChip(
-                    label = if (mb == null) "Any" else SizeFilter.label(mb),
-                    selected = !fieldActive && mb == maxMb,
-                    onClick = {
-                        text = ""
-                        onMaxSize(mb)
-                    },
-                    modifier = Modifier.testTag(sizeChoiceTag(mb)),
-                )
-            }
-            SizeField(shown, active = fieldActive, invalid = invalid, onChange = { t ->
-                val digits = t.filter { it in '0'..'9' }.take(7)
-                text = digits
-                if (digits.isEmpty()) {
-                    onMaxSize(null)
-                } else {
-                    SizeFilter.parseCustom(digits)?.let(onMaxSize)
+        SizeField(
+            text = shown,
+            problem = problem,
+            onChange = { t ->
+                val clean = t.filter { it.isDigit() || it == '.' || it == ',' || it == '-' }.take(12)
+                text = clean
+                when (val p = SizeFilter.parse(clean)) {
+                    SizeFilter.Parsed.Empty -> onMaxSize(null)
+                    is SizeFilter.Parsed.Value -> onMaxSize(p.mb)
+                    is SizeFilter.Parsed.Invalid -> Unit
                 }
-            })
-        }
-        if (invalid) {
-            Text(
-                "Enter a whole number of MB, 1 or more.",
-                style = WeType.caption, color = WeColors.exc,
-                modifier = Modifier.padding(horizontal = WeSpacing.section),
-            )
-        }
+            },
+            onClear = {
+                text = ""
+                onMaxSize(null)
+            },
+        )
     }
 }
 
-/** The custom size: a 44 dp box (16 sp like every input) with "MB" after the number. */
+/**
+ * "Maximum size (MB)": the design system's field (label above, 44 dp box, 16 sp, number
+ * keyboard) with "MB" after the number and a × that empties it; a wrong entry gets the exc
+ * outline and its message below (WeTextField's error).
+ */
 @Composable
-private fun SizeField(text: String, active: Boolean, invalid: Boolean, onChange: (String) -> Unit) {
+private fun SizeField(text: String, problem: String?, onChange: (String) -> Unit, onClear: () -> Unit) {
     val focus = LocalFocusManager.current
-    val outline = when {
-        invalid -> WeColors.exc
-        active -> WeColors.accent
-        else -> Color.Transparent
-    }
-    BasicTextField(
+    WeTextField(
         value = text,
         onValueChange = onChange,
-        singleLine = true,
-        textStyle = WeType.input.copy(color = if (active) WeColors.accent else WeColors.text),
-        cursorBrush = SolidColor(WeColors.accent),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+        label = "Maximum size (MB)",
+        placeholder = "No limit",
+        error = problem,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done, autoCorrectEnabled = false),
         keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
-        modifier = Modifier
-            .width(128.dp)
-            .height(WeSpacing.target)
-            .semantics { contentDescription = "Custom maximum size in MB" }
-            .testTag(SIZE_CUSTOM_TAG),
-        decorationBox = { inner ->
-            Row(
-                Modifier
-                    .fillMaxSize()
-                    .background(WeColors.surface2, WeShapes.control)
-                    .border(WeSpacing.hairline, outline, WeShapes.control)
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.weight(1f)) {
-                    if (text.isEmpty()) Text("Custom", style = WeType.input, color = WeColors.text2, maxLines = 1)
-                    inner()
+        tag = SIZE_CUSTOM_TAG,
+        modifier = Modifier.padding(horizontal = WeSpacing.section),
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (text.isNotEmpty()) {
+                    Text("MB", style = WeType.body, color = WeColors.text2, maxLines = 1)
+                    Box(
+                        Modifier
+                            .size(WeSpacing.target)
+                            .clickable(role = Role.Button, onClick = onClear)
+                            .semantics { contentDescription = "Clear maximum size" }
+                            .testTag(SIZE_CLEAR_TAG),
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(WeIcons.close, contentDescription = null, tint = WeColors.text2, modifier = Modifier.size(18.dp)) }
+                } else {
+                    Spacer(Modifier.width(12.dp))
                 }
-                if (text.isNotEmpty()) Text("MB", style = WeType.body, color = WeColors.text2, maxLines = 1)
             }
         },
     )

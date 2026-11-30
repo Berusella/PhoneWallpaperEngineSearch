@@ -97,7 +97,7 @@ class BrowseActions(
     val onOpenFilters: () -> Unit = {},
     val onLayout: (BrowseLayout) -> Unit = {},
     val onLoadMore: () -> Unit = {},
-    /** "Keep looking" after a load stopped at the size limit's cap. */
+    /** "Load more" after a load stopped at the size limit's cap. */
     val onContinue: () -> Unit = {},
     val onClearSizeLimit: () -> Unit = {},
     val onRetry: () -> Unit = {},
@@ -358,7 +358,7 @@ fun countText(results: BrowseResults, link: LinkState): String {
     return listOfNotNull(count.ifEmpty { null }, hidden, status).joinToString(" · ")
 }
 
-/** The end of the grid after a load stopped at the size cap: what happened and Keep looking. */
+/** The end of the grid after a load stopped at the size cap: what happened and Load more. */
 @Composable
 private fun KeepLooking(results: BrowseResults, onContinue: () -> Unit, modifier: Modifier = Modifier) {
     val limit = results.maxSizeMb?.let { SizeFilter.label(it) } ?: ""
@@ -367,11 +367,11 @@ private fun KeepLooking(results: BrowseResults, onContinue: () -> Unit, modifier
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            "Most of the next items are larger than $limit.",
+            "Most items after these are larger than $limit.",
             style = WeType.caption, color = WeColors.text2,
             modifier = Modifier.weight(1f).padding(end = WeSpacing.gutter),
         )
-        WeButton("Keep looking", onClick = onContinue, kind = WeButtonKind.QUIET, modifier = Modifier.testTag(KEEP_LOOKING_TAG))
+        WeButton("Load more", onClick = onContinue, kind = WeButtonKind.QUIET, modifier = Modifier.testTag(KEEP_LOOKING_TAG))
     }
 }
 
@@ -381,9 +381,9 @@ private fun NothingSmallYet(results: BrowseResults, actions: BrowseActions) {
     val limit = results.maxSizeMb?.let { SizeFilter.label(it) } ?: ""
     StateBox(
         "Nothing up to $limit yet",
-        "The first ${"%,d".format(java.util.Locale.ROOT, results.hidden)} results are all larger. Keep looking, or change the size limit.",
+        "The first ${"%,d".format(java.util.Locale.ROOT, results.hidden)} results are all larger. Load more, or change the size limit.",
     ) {
-        WeButton("Keep looking", onClick = actions.onContinue, kind = WeButtonKind.PRIMARY, modifier = Modifier.testTag(KEEP_LOOKING_TAG))
+        WeButton("Load more", onClick = actions.onContinue, kind = WeButtonKind.PRIMARY, modifier = Modifier.testTag(KEEP_LOOKING_TAG))
         WeButton("Remove size limit", onClick = actions.onClearSizeLimit, kind = WeButtonKind.FILLED)
         WeButton("Filters", onClick = actions.onOpenFilters, kind = WeButtonKind.QUIET)
     }
