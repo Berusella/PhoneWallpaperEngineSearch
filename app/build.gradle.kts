@@ -4,11 +4,14 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.roborazzi)
 }
 
 // CI passes these; a local build without them produces an unsigned release APK.
 val keystoreFile: String? = System.getenv("ANDROID_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
-// Every CI run gets a higher versionCode, so each APK installs as an update of the last.
+// Every CI run gets a higher versionCode (the workflow run number), so each APK installs as an
+// update of the last. Runs on other branches use up numbers too, so versionName shows the same
+// number instead of counting builds: 0.3.<run> is the APK from run <run>.
 val ciVersionCode: Int = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
 
 android {
@@ -22,7 +25,7 @@ android {
         minSdk = 30
         targetSdk = 36
         versionCode = ciVersionCode
-        versionName = "0.2.$ciVersionCode"
+        versionName = "0.3.$ciVersionCode"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -41,7 +44,13 @@ android {
     }
 
     buildTypes {
+        // zstd-jni is the only native library. The phone is arm64; debug builds (and the
+        // instrumented tests) also carry x86_64 for the CI emulator.
+        debug {
+            ndk { abiFilters += setOf("arm64-v8a", "x86_64") }
+        }
         release {
+            ndk { abiFilters += "arm64-v8a" }
             // No R8 for the prototype. The real app needs keep rules for JavaSteam (reflection
             // on DepotDownloader.SupportedWorkshopFileTypes, UnifiedService subclasses created
             // by reflection, protobuf-generated classes) and BouncyCastle's provider classes.
@@ -76,6 +85,8 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // Robolectric (screenshot tests) needs the merged resources and manifest.
+        unitTests.isIncludeAndroidResources = true
     }
 }
 
@@ -103,9 +114,24 @@ dependencies {
     implementation(libs.kotlinx.coroutines)
 
     testImplementation(libs.junit)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.androidx.test.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    // Registers the empty activity createComposeRule() starts; debug builds only.
+    debugImplementation(platform(libs.androidx.compose.bom))
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 
     androidTestImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.junit)
+}
+
+// The apk job runs the plain unit tests with -PskipScreenshots; the screenshots job records
+// the Robolectric screenshot tests separately (recordRoborazziDebug).
+tasks.withType<Test>().configureEach {
+    if (project.hasProperty("skipScreenshots")) exclude("**/screenshots/**")
 }
