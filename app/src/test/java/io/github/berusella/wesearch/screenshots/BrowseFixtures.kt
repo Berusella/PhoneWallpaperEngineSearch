@@ -53,6 +53,9 @@ object BrowseFixtures {
         item(24, "Cherry blossom path", "Scene", listOf("1920 x 1080"), 27_000_000, 140_000, 0.97f, 4_000, 110),
     )
 
+    /** Hearts filled on a few tiles (both states show on the first screen). */
+    val favorites = setOf(items[0].id, items[4].id, items[7].id)
+
     /** Two items carry the Downloaded mark. */
     val downloaded = setOf(items[2].id, items[6].id)
 

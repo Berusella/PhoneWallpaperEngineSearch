@@ -242,5 +242,8 @@ jobs:
             emulator-logcat.txt
             emu-browse.png
             emu-browse-list.png
+            emu-detail.png
+            emu-detail-description.png
+            emu-favorites.png
           retention-days: 7
           if-no-files-found: ignore

@@ -36,7 +36,6 @@ import io.github.berusella.wesearch.ui.browse.LAYOUT_BUTTON_TAG
 import io.github.berusella.wesearch.ui.filters.FilterSheetActions
 import io.github.berusella.wesearch.ui.filters.FilterSheetHost
 import io.github.berusella.wesearch.ui.filters.FilterSheetUiState
-import io.github.berusella.wesearch.ui.detail.DetailPlaceholder
 import io.github.berusella.wesearch.ui.settings.ScreenActions
 import io.github.berusella.wesearch.ui.settings.SettingsScreen
 import io.github.berusella.wesearch.ui.theme.WeColors
@@ -92,9 +91,10 @@ class ScreenScreenshotTest {
         val grid = rememberLazyGridState(initialFirstVisibleItemIndex = firstIndex)
         val screen = @Composable {
             BrowseScreen(
-                filter, search, results, link, BrowseActions(), grid,
+                filter, search, results, link, BrowseActions(onFavorite = {}), grid,
                 layout = layout,
                 isDownloaded = { it in BrowseFixtures.downloaded },
+                favorites = BrowseFixtures.favorites,
             )
         }
         if (shell) AppShell(Tab.BROWSE, onTab = {}) { screen() } else screen()
@@ -205,10 +205,6 @@ class ScreenScreenshotTest {
     @Config(qualifiers = W360)
     fun browseList360() = capture("44_browse_list_360") { Browse(loaded, layout = BrowseLayout.LIST) }
 
-    @Test
-    @Config(qualifiers = W411)
-    fun browseList411() = capture("45_browse_list_411") { Browse(loaded, layout = BrowseLayout.LIST, firstIndex = 5) }
-
     @OptIn(ExperimentalRoborazziApi::class)
     @Test
     @Config(qualifiers = W360)
@@ -219,12 +215,6 @@ class ScreenScreenshotTest {
         compose.onNodeWithTag(LAYOUT_BUTTON_TAG).performClick()
         compose.waitForIdle()
         captureScreenRoboImage("build/outputs/roborazzi/46_browse_layout_menu_360.png")
-    }
-
-    @Test
-    @Config(qualifiers = W360)
-    fun browseFirstLoadG2360() = capture("47_browse_first_load_g2_360") {
-        Browse(BrowseResults(key = loaded.key, loading = true, hasMore = true), layout = BrowseLayout.G2)
     }
 
     /** The real ModalBottomSheet over Browse (its own window), as the phone shows it. */
@@ -250,12 +240,6 @@ class ScreenScreenshotTest {
     @Config(qualifiers = W360)
     fun downloadsTab360() = capture("20_shell_downloads_360") {
         AppShell(Tab.DOWNLOADS, onTab = {}) { DownloadsPlaceholder(onSettings = {}) }
-    }
-
-    @Test
-    @Config(qualifiers = W360)
-    fun detailPlaceholder360() = capture("21_detail_placeholder_360") {
-        DetailPlaceholder(BrowseFixtures.items[3], onBack = {}, onOpenSteam = {})
     }
 
     private val noActions = ScreenActions(

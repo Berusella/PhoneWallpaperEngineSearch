@@ -11,7 +11,16 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.berusella.wesearch.log.AppLog
 import io.github.berusella.wesearch.steam.LinkState
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.performScrollTo
 import io.github.berusella.wesearch.ui.MainActivity
+import io.github.berusella.wesearch.ui.Tab
+import io.github.berusella.wesearch.ui.detail.DETAIL_DESCRIPTION_LOADED_TAG
+import io.github.berusella.wesearch.ui.detail.DETAIL_DESCRIPTION_TAG
+import io.github.berusella.wesearch.ui.detail.DETAIL_FAVORITE_TAG
+import io.github.berusella.wesearch.ui.detail.DETAIL_TITLE_TAG
+import io.github.berusella.wesearch.ui.favorites.FAV_TILE_TAG
+import io.github.berusella.wesearch.ui.tabTag
 import io.github.berusella.wesearch.logic.BrowseLayout
 import io.github.berusella.wesearch.ui.browse.BROWSE_TILE_TAG
 import io.github.berusella.wesearch.ui.browse.BrowseViewModel
@@ -77,6 +86,8 @@ class BrowseSmokeTest {
         Thread.sleep(2_000)
         say("browse: screencap written to /data/local/tmp/emu-browse.png")
 
+        detailAndFavorite(graph, ui)
+
         // Filters: include Genre:Anime in the sheet, Apply, and wait for Steam's answer.
         // The activity's own view model (already created, so the provider returns that instance).
         val browse = compose.runOnUiThread { ViewModelProvider(compose.activity)[BrowseViewModel::class.java] }
@@ -126,7 +137,50 @@ class BrowseSmokeTest {
             "browse: after 75 s idle, query total ${page.total}; " +
                 if (connectsAfter == connectsBefore) "same session (heartbeats kept it up)" else "session was rebuilt ${connectsAfter - connectsBefore}x",
         )
-        AppLog.lines.value.filter { it.contains("Query ") || it.contains("Logon result") || it.contains("lost") }
+        AppLog.lines.value.filter { it.contains("Query ") || it.contains("Logon result") || it.contains("lost") || it.contains("Details for") }
             .takeLast(20).forEach { say("applog: $it") }
+    }
+
+    /**
+     * From Browse: open the first tile; the detail screen shows its title at once and loads the
+     * description from Steam (anonymous); real screenshots of the top and of the description;
+     * Favorite; back; the Favorites tab shows the item; back to Browse.
+     */
+    private fun detailAndFavorite(graph: AppGraph, ui: android.app.UiAutomation) {
+        val favBefore = graph.favorites.list.value.size
+        compose.onAllNodesWithTag(BROWSE_TILE_TAG)[0].performClick()
+        compose.waitUntil(timeoutMillis = 10_000) { compose.onAllNodesWithTag(DETAIL_TITLE_TAG).fetchSemanticsNodes().isNotEmpty() }
+        val title = compose.onNodeWithTag(DETAIL_TITLE_TAG).fetchSemanticsNode().config[SemanticsProperties.Text].joinToString { it.text }
+        val t0 = System.nanoTime()
+        compose.waitUntil(timeoutMillis = 45_000) {
+            compose.onAllNodesWithTag(DETAIL_DESCRIPTION_LOADED_TAG, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        say("detail: \"${title.take(60)}\", description loaded after ${(System.nanoTime() - t0) / 1_000_000} ms")
+        // Let the preview picture arrive, then a real screenshot of the top of the screen.
+        Thread.sleep(6_000)
+        compose.waitForIdle()
+        ui.executeShellCommand("screencap -p /data/local/tmp/emu-detail.png").close()
+        Thread.sleep(2_000)
+        compose.onNodeWithTag(DETAIL_DESCRIPTION_TAG).performScrollTo()
+        compose.waitForIdle()
+        Thread.sleep(1_000)
+        ui.executeShellCommand("screencap -p /data/local/tmp/emu-detail-description.png").close()
+        Thread.sleep(2_000)
+        say("detail: screencaps emu-detail.png, emu-detail-description.png")
+
+        compose.onNodeWithTag(DETAIL_FAVORITE_TAG).performScrollTo().performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { graph.favorites.list.value.size == favBefore + 1 }
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithTag(BROWSE_TILE_TAG).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(tabTag(Tab.FAVORITES)).performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithTag(FAV_TILE_TAG).fetchSemanticsNodes().isNotEmpty() }
+        val shown = compose.onAllNodesWithTag(FAV_TILE_TAG).fetchSemanticsNodes().size
+        say("favorites: $shown in the Favorites tab after favoriting \"${title.take(40)}\" (${graph.favorites.list.value.size} stored)")
+        if (shown != favBefore + 1) throw AssertionError("Favorites tab shows $shown items, expected ${favBefore + 1}")
+        Thread.sleep(3_000)
+        ui.executeShellCommand("screencap -p /data/local/tmp/emu-favorites.png").close()
+        Thread.sleep(1_000)
+        compose.onNodeWithTag(tabTag(Tab.BROWSE)).performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithTag(BROWSE_TILE_TAG).fetchSemanticsNodes().isNotEmpty() }
     }
 }
