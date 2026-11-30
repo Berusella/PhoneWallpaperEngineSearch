@@ -114,8 +114,8 @@ class ConvertSmokeTest {
         return o.toByteArray()
     }
 
-    private fun pkg(entries: List<Pair<String, ByteArray>>): ByteArray {
-        val o = ByteArrayOutputStream()
+    /** Writes the package straight to [f] (no second copy in memory: the test shares the app's heap). */
+    private fun pkg(f: File, entries: List<Pair<String, ByteArray>>) = java.io.BufferedOutputStream(java.io.FileOutputStream(f)).use { o ->
         o.write(i32(8)); o.write("PKGV0023".toByteArray()); o.write(i32(entries.size))
         var off = 0
         for ((n, d) in entries) {
@@ -124,7 +124,6 @@ class ConvertSmokeTest {
             off += d.size
         }
         for ((_, d) in entries) o.write(d)
-        return o.toByteArray()
     }
 
     private val sceneJson = "{\r\n\t\"general\" : \r\n\t{\r\n\t\t\"ambientcolor\" : \"0.3 0.3 0.3\"\r\n\t},\r\n\t\"objects\" : []\r\n}"
@@ -134,7 +133,7 @@ class ConvertSmokeTest {
         val dir = File(root, id.toString()).apply { mkdirs() }
         val entries = listOf("scene.json" to sceneJson.toByteArray()) + textures +
             listOf("shaders/effects/fx.frag" to shader.toByteArray(), "sounds/loop.mp3" to ByteArray(1000) { 7 })
-        File(dir, "scene.pkg").writeBytes(pkg(entries))
+        pkg(File(dir, "scene.pkg"), entries)
         File(dir, "project.json").writeText("{\n\t\"file\" : \"scene.json\",\n\t\"preview\" : \"preview.png\",\n\t\"title\" : \"$title\",\n\t\"type\" : \"scene\"\n}")
         File(dir, "preview.png").writeBytes(png(8, 8, ByteArray(256) { -1 }))
     }
@@ -283,7 +282,9 @@ class ConvertSmokeTest {
 
             // ---- cancel during a big texture
             writeScene(root, cancelId, "Cancel me", (1..3).map { "materials/c$it.tex" to texPng(bigPng, bw, bh) })
-            graph.conversions.start(ConvertRequest(cancelId, "Cancel me", Quality.ORIGINAL))
+            // Half: each texture is still read and decoded at full size, but the heap the check asks for is smaller.
+            System.gc()
+            graph.conversions.start(ConvertRequest(cancelId, "Cancel me", Quality.HALF))
             compose.waitUntil(timeoutMillis = 30_000) {
                 val st = graph.conversions.state.value
                 st.running?.progress?.step == weworkshop.mpkg.ConvertProgress.Step.TEXTURE || !st.busy
