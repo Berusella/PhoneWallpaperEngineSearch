@@ -78,8 +78,14 @@ fun GalleryItems() {
     Column(Modifier.fillMaxWidth().background(WeColors.bg)) {
         Column(Modifier.padding(horizontal = WeSpacing.gutter)) {
             Heading("Record line")
-            for (d in RecordLine.Density.entries) {
-                Label(d.name)
+            val labels = mapOf(
+                RecordLine.Density.G3 to "3-column grid",
+                RecordLine.Density.G2 to "2-column grid",
+                RecordLine.Density.LIST to "List",
+                RecordLine.Density.FACTS to "Detail facts",
+            )
+            for ((d, label) in labels) {
+                Label(label)
                 RecordLineView(FakeItems.cjk, d)
             }
             Label("Web, no votes / too few votes")

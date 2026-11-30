@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -51,15 +52,22 @@ object WeType {
     private val sans = FontFamily.Default
     private const val TNUM = "tnum"
 
+    /**
+     * Every line box is exactly the line height, centred, whatever font draws it. Without
+     * this a CJK title (fallback font, taller metrics) sits lower than a Latin one in the
+     * same row of tiles.
+     */
+    private val fixedLines = LineHeightStyle(alignment = LineHeightStyle.Alignment.Center, trim = LineHeightStyle.Trim.None)
+
     /** Record lines, captions, counts. */
-    val caption = TextStyle(fontFamily = sans, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Normal)
+    val caption = TextStyle(fontFamily = sans, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Normal, lineHeightStyle = fixedLines)
     val captionNum = caption.copy(fontFeatureSettings = TNUM)
     /** Body text and controls. */
-    val body = TextStyle(fontFamily = sans, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal)
+    val body = TextStyle(fontFamily = sans, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal, lineHeightStyle = fixedLines)
     val bodyNum = body.copy(fontFeatureSettings = TNUM)
     /** Tile titles and buttons. */
     val label = body.copy(fontWeight = FontWeight.Medium)
-    val tileTitle = TextStyle(fontFamily = sans, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+    val tileTitle = TextStyle(fontFamily = sans, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium, lineHeightStyle = fixedLines)
     /** Download rows and the selected state. */
     val strong = body.copy(fontWeight = FontWeight.SemiBold)
     /** View and sheet titles, every input. */

@@ -146,7 +146,7 @@ fun HeartButton(favorite: Boolean, onToggle: () -> Unit, modifier: Modifier = Mo
     ) {
         Box(
             Modifier
-                .size(28.dp)
+                .size(if (plain) 28.dp else 24.dp)
                 .then(if (plain) Modifier else Modifier.background(WeColors.scrim, WeShapes.control)),
             contentAlignment = Alignment.Center,
         ) {
@@ -154,7 +154,7 @@ fun HeartButton(favorite: Boolean, onToggle: () -> Unit, modifier: Modifier = Mo
                 imageVector = if (favorite) WeIcons.heart else WeIcons.heartOutline,
                 contentDescription = "Favorite",
                 tint = if (plain && !favorite) WeColors.text2 else WeColors.fav,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(if (plain) 20.dp else 16.dp),
             )
         }
     }
