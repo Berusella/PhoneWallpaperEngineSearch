@@ -3,15 +3,15 @@
 The goal is a standalone Android app that browses and downloads Wallpaper Engine Workshop items (Steam app 431960) without a PC. The Steam side runs on [JavaSteam](https://github.com/Longi94/JavaSteam) 1.8.0. There are two prototypes so far:
 
 - Prototype 1 is a command-line program for Termux. It showed that JavaSteam can sign in with Steam Guard, save a refresh token, sign in again from the token, and download a Workshop item on the phone.
-- Prototype 2 is a small Android app that does the same inside a real app: sign in, keep the token in the Android Keystore, and download one item into `Download/WE-Workshop/<id>/`.
+- The Android app browses the Workshop without an account (Browse tab: search, one sort menu, the Mobile and Portrait toggles, a 3-column grid with infinite scroll), signs in with Steam Guard, keeps the token in the Android Keystore, and downloads one item by ID into `Download/WE-Workshop/<id>/`. Favorites and the download queue are placeholders for now.
 
-There's no browse screen yet. `steam-core` can already search the Workshop over the Steam connection, without a Web API key or an account (see below); the CLI's `query`, `item` and `names` commands and the app's start-up self-test use it.
+`steam-core` searches the Workshop over the Steam connection, without a Web API key or an account (see below); the app's Browse tab and the CLI's `query`, `item` and `names` commands use it.
 
 ## Layout
 
 - `steam-core/` is the Steam layer both front ends share: `SteamSession` (connect, credential sign-in, token sign-in, item details), `WorkshopDownloader`, `ZstdCheck` and `CryptoCheck`. The catalogue part ports we-browser's `steam_api.py` and `tags.py`: `WorkshopQuery` (sorts, trend days, the three tag match modes, excluded tags, search text), `WorkshopTags`, `WorkshopItem` and `Page` with a mapper from Steam's protobuf item details, `RecordLine`, and `CmCatalog`, which sends the queries as unified messages on a logged-on session. It's plain JVM Kotlin compiled to Java 17 bytecode.
 - `cli/` is the Termux front end: argument handling, token file, Steam Guard prompts, and the fat jar `we-spike.jar`.
-- `app/` is the Android app (package `io.github.berusella.wesearch`, Android 11 or later). `SteamRepository` holds the session and runs all Steam work off the main thread, `SteamService` is the foreground service, `TokenStore` encrypts the saved token, and `ui/` has the Compose screen. `ui/theme` holds the design tokens from we-browser's `DESIGN.md` (`WeColors`, `WeType`, `WeShapes`, `WeSpacing`) and `ui/components` the pieces the browse screens will use.
+- `app/` is the Android app (package `io.github.berusella.wesearch`, Android 11 or later). `AppGraph` holds the process-wide objects. `steam/SteamConnection` owns the one Steam connection: anonymous logon when there's no saved login, token logon when there is, reconnects with backoff, and the Steam Guard sign-in; `steam/CatalogRepository` and `ResultsPager` page through Workshop results with a 5-minute memory cache and a 150-item results cache on disk (`data/JsonStore`). `logic/` ports the filter functions of we-browser's `core.js` (`FilterState`, `QuickToggles`, the sort menu, `dedupeItems`, `trimForCache`). `SteamService` is the foreground service, `TokenStore` encrypts the saved token, and `ui/` has the Compose screens (`browse`, `settings`, `detail`) on the design tokens in `ui/theme` (`WeColors`, `WeType`, `WeShapes`, `WeSpacing`, from we-browser's `DESIGN.md`) and the pieces in `ui/components`. Thumbnails load with Coil 3 through Steam's image resizer (360 px, first frame only) with a 250 MB disk cache.
 
 ## How it's built
 
@@ -19,10 +19,10 @@ The phone doesn't have enough RAM for Gradle, so GitHub Actions builds everythin
 
 - `cli-jar` runs the `steam-core` unit tests, builds `we-spike.jar`, smoke-tests it and uploads it as `we-spike-jar`.
 - `apk` runs the app's unit tests and builds the release APK. On the owner's pushes and manual runs on `main`, it signs the APK with the release key from the repository's Actions secrets and uploads it as `we-search-apk`. Other branches build an unsigned APK and upload nothing. The version code is the workflow run number, so each APK installs as an update over the last one.
-- `screenshots` renders the component gallery with Roborazzi on Robolectric (on the JVM, no emulator) at 360 and 411 dp wide and at 1.3x text size, and uploads the PNGs as `screenshots`. To look at them: `gh run download <run-id> -n screenshots -D <folder>`.
-- `emulator-smoke` starts an Android 11 emulator, launches the app, runs the zstd and crypto self-tests and a Keystore round trip, signs in to Steam anonymously from inside the app process and runs an anonymous Workshop search. It has no access to the secrets, and a failure there doesn't stop the APK upload.
+- `screenshots` renders the component gallery and the screens (Browse in each state, the sort menu, Downloads, the item placeholder, Settings signed out and in) with Roborazzi on Robolectric (on the JVM, no emulator) at 360 and 411 dp wide and at 1.3x text size, from invented data and flat-colour images, and uploads the PNGs as `screenshots`. To look at them: `gh run download <run-id> -n screenshots -D <folder>`.
+- `emulator-smoke` starts an Android 11 emulator, launches the app, runs the zstd and crypto self-tests and a Keystore round trip, signs in to Steam anonymously from inside the app process and runs an anonymous Workshop search. `BrowseSmokeTest` waits for the Browse grid to show tiles from a live anonymous query, saves a real screenshot (`emu-browse.png` in the `emulator-smoke-reports` artifact), and checks that the anonymous session is still the same after 75 seconds idle. Without a network path to Steam it's skipped with the line `BROWSE SMOKE: NO NETWORK PATH TO STEAM`. The job has no access to the secrets, and a failure there doesn't stop the APK upload.
 
-The release APK carries native code for arm64-v8a only, and CI fails the build if another ABI shows up; debug builds also carry x86_64 for the emulator. The version name is `0.3.<run number>`, so it matches the version code.
+The release APK carries native code for arm64-v8a only, and CI fails the build if another ABI shows up; debug builds also carry x86_64 for the emulator. The version name is `0.4.<run number>` (0.3 before the Browse tab), so it matches the version code.
 
 The workflow only runs on pushes and manual runs, never on pull requests, and pins every action to a commit SHA. The Gradle wrapper jar matches the checksum Gradle publishes for 8.14.3.
 
@@ -38,13 +38,13 @@ The workflow only runs on pushes and manual runs, never on pull requests, and pi
 
 2. In a file manager, open `Download/WE-Search-apk/app-release.apk` and tap Install. The first time, Android asks you to allow installs from the file manager; turn on Allow from this source and go back. Play Protect may warn about an unknown developer; tap More details, then Install anyway.
 
-3. Open WE Search. Under Storage, tap Allow all files access and turn on "Allow access to manage all files". The app writes to `Download/WE-Workshop/`, the same folder Termux uses, and needs this to replace or delete files that it didn't create itself.
+3. Open WE Search. The Browse tab loads popular Scene and Video wallpapers without an account. Signing in is needed only to download: tap Downloads, then the gear for Settings. Under Storage, tap Allow all files access and turn on "Allow access to manage all files". The app writes to `Download/WE-Workshop/`, the same folder Termux uses, and needs this to replace or delete files that it didn't create itself.
 
-4. Under Steam, enter your username and password and tap Sign in. If your account uses the Steam mobile app, the app says "Approve the sign-in in the Steam app". Switch to the Steam app, approve, and come back; a notification shows that WE Search is still waiting, and there's no hurry. To type a Steam Guard code instead, select the checkbox before you sign in, or tap Use a code instead while it waits (the same sign-in continues). If Steam doesn't accept a code, wait for the next one in the Steam app and enter it; there's no need to start again.
+4. Under Account, enter your username and password and tap Sign in. If your account uses the Steam mobile app, the app says "Approve the sign-in in the Steam app". Switch to the Steam app, approve, and come back; a notification shows that WE Search is still waiting, and there's no hurry. To type a Steam Guard code instead, select the checkbox before you sign in, or tap Use a code instead while it waits (the same sign-in continues). If Steam doesn't accept a code, wait for the next one in the Steam app and enter it; there's no need to start again.
 
-5. Under Download, keep the item ID or enter another one, then tap Download. The files go to `Download/WE-Workshop/<id>/`. The result line shows the size and file count. A folder that already exists, for example from the web app's DepotDownloader, is fine: existing files are checked and only missing or changed parts are downloaded.
+5. Under Developer: download by ID, keep the item ID or enter another one, then tap Download. The files go to `Download/WE-Workshop/<id>/`. The result line shows the size and file count. A folder that already exists, for example from the web app's DepotDownloader, is fine: existing files are checked and only missing or changed parts are downloaded.
 
-Next time you open the app, it signs in with the saved token. Sign out deletes the token and its Keystore key.
+Next time you open the app, it signs in with the saved token and browses on that session. Sign out deletes the token and its Keystore key, and the app goes back to browsing anonymously.
 
 If something goes wrong, the last error appears in plain words above the log. Tap Copy log and paste the text where you need it. The log shows every step (connection, Steam Guard step, sign-in result, license count, item details, depot and manifest, progress, result) and stack traces for errors. It never contains the password, Steam Guard codes or tokens, and the account name shows as `<account>`. If the app crashed last time, the log starts with that crash.
 
@@ -132,7 +132,7 @@ JavaSteam asks for its ciphers from a security provider named "BC". Android ship
 
 The app takes zstd-jni from its Android AAR, which packages `libzstd-jni` for each ABI under `lib/`. The plain zstd-jni jar must stay off the app's classpath.
 
-Downloads and the password sign-in run in `SteamRepository`, which lives as long as the process. While either one runs, `SteamService` (a `dataSync` foreground service) keeps the process in the foreground with a notification that has a Cancel button.
+Browsing, downloads and the password sign-in use `SteamConnection`, which lives as long as the process. It keeps one connection: anonymous without a saved login, signed in with one. A connect that doesn't answer within 15 seconds is tried on another server (the CM server list is shared between connections, and the silent server is marked bad), three servers per round; after that it retries after 1, 3, 10, 30 and 60 seconds while the app is on screen or a download runs, and at once when Android reports the network back. When Steam drops the connection, a new one is built before the next request. After a signed-in logon the log shows `Persona name self-test: OK n/m` or why Steam refused author names on that session. While either one runs, `SteamService` (a `dataSync` foreground service) keeps the process in the foreground with a notification that has a Cancel button.
 
 The release build doesn't use R8. A minified build would need keep rules for JavaSteam (the reflection in `WorkshopDownloader.allowWorkshopFileTypeZero`, `UnifiedService` subclasses that JavaSteam creates by reflection, and generated protobuf classes) and for BouncyCastle's provider classes.
 

@@ -41,7 +41,7 @@ fun interface SessionFactory {
 
 /** [SessionHandle] over a real [SteamSession]. */
 class SteamSessionHandle(log: (String) -> Unit, configuration: SteamConfiguration?) : SessionHandle {
-    override val steam = SteamSession(log, configuration)
+    override val steam = SteamSession(configuration, log)
     override val catalog: WorkshopCatalog by lazy { CmCatalog(steam) }
 
     override fun connect(timeoutSec: Long) = steam.connect(timeoutSec)

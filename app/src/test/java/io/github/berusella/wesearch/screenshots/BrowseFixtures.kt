@@ -68,7 +68,7 @@ object BrowseFixtures {
     /** Coil's preview hook: a flat bitmap per item instead of a network request. */
     @OptIn(ExperimentalCoilApi::class)
     val images = AsyncImagePreviewHandler { request ->
-        val url = request.data as? String ?: return@AsyncImagePreviewHandler null
+        val url = request.data as? String ?: ""
         Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(colorFor(url)) }.asImage()
     }
 }

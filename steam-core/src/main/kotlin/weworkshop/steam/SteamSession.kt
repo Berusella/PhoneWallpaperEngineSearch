@@ -61,13 +61,13 @@ data class WorkshopItemInfo(
  * Nothing here prints or stores secrets; the refresh token is returned to the caller.
  */
 class SteamSession(
-    private val log: (String) -> Unit = {},
     /**
      * Shared by the sessions of one process (the app), so the CM server list and its
      * bad-server marks carry over: a connect that timed out makes the next session pick
      * another server. Null: JavaSteam's default, a fresh list per session (CLI).
      */
     configuration: SteamConfiguration? = null,
+    private val log: (String) -> Unit = {},
 ) : Closeable {
 
     val client = if (configuration != null) SteamClient(configuration) else SteamClient()
