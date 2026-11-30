@@ -252,7 +252,8 @@ class PagingTest {
 
         // A new process: restore, then the same first page from Steam keeps the grid.
         val t = Setup(this, s.fake)
-        assertTrue(t.pager.restore(snap, Filters.sanitizeState(snap.filter)))
+        assertNull(snap.filter)
+        assertTrue(t.pager.restore(snap, def))
         var st = t.pager.state.value
         assertTrue(st.restored)
         assertEquals(150, st.items.size)

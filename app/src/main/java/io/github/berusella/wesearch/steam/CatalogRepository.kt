@@ -111,7 +111,10 @@ data class CachedResults(
     val hasMore: Boolean = false,
     /** Index of the first visible tile, to restore the scroll position. */
     val firstVisible: Int = 0,
-    /** The filter the results belong to (filters.json takes this over in stage 3). */
+    /**
+     * Stage 2 kept the committed filter here; filters.json holds it now. Read once from an old
+     * file to carry the user's filter over, never written. [key] alone ties the results to a filter.
+     */
     val filter: RawFilterState? = null,
     val items: List<CachedItem> = emptyList(),
     /** End of the first page, so an oversized cache can fall back to it. */

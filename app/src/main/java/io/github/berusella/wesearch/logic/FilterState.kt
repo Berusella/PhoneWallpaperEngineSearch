@@ -81,6 +81,21 @@ object Filters {
         "Asset Type", "Asset Genre", "Script Type", "Miscellaneous",
     )
 
+    /** The sheet shows these groups first (filters.js DISPLAY_FIRST); the rest keep GROUP_ORDER. */
+    val DISPLAY_FIRST = listOf("Type", "Age Rating", "Resolution")
+
+    /** Groups collapsed to [COLLAPSED_COUNT] rows until "Show all", most used tags first. */
+    val LONG_GROUPS = listOf("Genre", "Resolution")
+    const val COLLAPSED_COUNT = 8
+
+    /** Types behind the "Show Web and Application types" switch. */
+    val HIDDEN_TYPES = listOf("Web", "Application")
+
+    /** The default tags before Scene support was confirmed; see [migrateSavedState]. */
+    val OLD_DEFAULT_TAGS = mapOf("Type:Video" to "inc", "Age Rating:Everyone" to "inc")
+
+    fun displayOrder(): List<String> = DISPLAY_FIRST + GROUP_ORDER.filter { it !in DISPLAY_FIRST }
+
     private val SORT_VALUES = SORTS.map { it.value }
     private val DAY_VALUES = DAYS.map { it.value }
     private val MATCH_VALUES = MATCH_MODES.map { it.value }
@@ -183,6 +198,26 @@ object Filters {
         state.tags.filterKeys { splitKey(it).first == group }
 
     fun countTags(state: FilterState): Int = state.tags.size
+
+    /**
+     * Tags that differ from the defaults: added, removed or flipped (the web app's Filters
+     * badge after its review fix), so the untouched default state counts 0.
+     */
+    fun changedFromDefaults(state: FilterState): Int {
+        val def = DEFAULT_STATE.tags
+        return (def.keys + state.tags.keys).count { def[it] != state.tags[it] }
+    }
+
+    /**
+     * core.js migrateSavedState: a saved state whose tags are exactly the old default
+     * (Type:Video + Age Rating:Everyone) gets the new default tags; anything else is returned
+     * untouched. Applied once, to state saved in an older shape.
+     */
+    fun migrateSavedState(raw: RawFilterState?): RawFilterState? {
+        val tags = raw?.tags ?: return raw
+        if (tags.size != OLD_DEFAULT_TAGS.size || !OLD_DEFAULT_TAGS.all { (k, v) -> tags[k] == v }) return raw
+        return raw.copy(tags = DEFAULT_STATE.tags.mapValues { if (it.value == TagValue.INC) "inc" else "exc" })
+    }
 
     fun isDefaultSort(state: FilterState): Boolean = state.sort == DEFAULT_STATE.sort && state.days == DEFAULT_STATE.days
 

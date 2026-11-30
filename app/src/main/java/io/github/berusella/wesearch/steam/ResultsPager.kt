@@ -3,7 +3,6 @@ package io.github.berusella.wesearch.steam
 import io.github.berusella.wesearch.logic.FilterState
 import io.github.berusella.wesearch.logic.Filters
 import io.github.berusella.wesearch.logic.PageMark
-import io.github.berusella.wesearch.logic.RawFilterState
 import io.github.berusella.wesearch.logic.ResultsLogic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -228,7 +227,6 @@ class ResultsPager(
         return CachedResults(
             key = s.key, savedAt = now, total = s.total, cursor = t.cursor, hasMore = t.hasMore,
             firstVisible = firstVisible.coerceIn(0, maxOf(0, t.items.size - 1)),
-            filter = RawFilterState.of(filter),
             items = t.items.map { CachedItem.of(it) },
             firstPage = first?.let { CachedPageMark(minOf(it.end, t.items.size), it.cursor, it.hasMore) },
         )
