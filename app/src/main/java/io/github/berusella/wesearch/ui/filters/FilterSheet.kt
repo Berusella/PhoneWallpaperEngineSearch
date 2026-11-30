@@ -1,12 +1,15 @@
 package io.github.berusella.wesearch.ui.filters
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -63,6 +66,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.berusella.wesearch.logic.DEFAULT_GROUPS
@@ -72,8 +76,10 @@ import io.github.berusella.wesearch.logic.Filters
 import io.github.berusella.wesearch.logic.GroupModel
 import io.github.berusella.wesearch.logic.Preset
 import io.github.berusella.wesearch.logic.Presets
+import io.github.berusella.wesearch.logic.SizeFilter
 import io.github.berusella.wesearch.logic.TagRowModel
 import io.github.berusella.wesearch.logic.TagValue
+import io.github.berusella.wesearch.ui.components.ChoiceChip
 import io.github.berusella.wesearch.ui.components.PresetChip
 import io.github.berusella.wesearch.ui.components.TriState
 import io.github.berusella.wesearch.ui.components.TriStateTagRow
@@ -90,6 +96,8 @@ import kotlinx.coroutines.launch
 class FilterSheetActions(
     val onCycle: (String) -> Unit = {},
     val onMatch: (String) -> Unit = {},
+    /** File size: at most this many MB, null for Any. */
+    val onMaxSize: (Int?) -> Unit = {},
     val onShowWebApp: (Boolean) -> Unit = {},
     val onClearAll: () -> Unit = {},
     val onDefaults: () -> Unit = {},
@@ -124,6 +132,9 @@ class FilterSheetUiState(query: String = "", expanded: Set<String> = emptySet(),
 const val TAG_FIND_TAG = "tag-find"
 const val SHEET_LIST_TAG = "sheet-list"
 const val FILTER_APPLY_TAG = "filter-apply"
+const val SIZE_CUSTOM_TAG = "size-custom"
+/** A File size choice: "size-any", "size-50", ... */
+fun sizeChoiceTag(mb: Int?) = "size-" + (mb?.toString() ?: "any")
 fun tagRowTag(key: String) = "tag-$key"
 
 /**
@@ -150,6 +161,7 @@ fun FilterSheetHost(
     val wrapped = FilterSheetActions(
         onCycle = actions.onCycle,
         onMatch = actions.onMatch,
+        onMaxSize = actions.onMaxSize,
         onShowWebApp = actions.onShowWebApp,
         onClearAll = actions.onClearAll,
         onDefaults = actions.onDefaults,
@@ -184,7 +196,7 @@ fun FilterSheetHost(
 
 /**
  * The sheet's content: header, sticky "Find a tag", then (scrolling) the help line, the
- * presets quick row, the 9 tag groups, the match mode and preset management; Clear all,
+ * presets quick row, File size, the 9 tag groups, the match mode and preset management; Clear all,
  * Defaults and Apply stay at the bottom. Stateless apart from [ui].
  */
 @Composable
@@ -217,6 +229,7 @@ fun FilterSheetContent(
                         )
                     }
                     if (presets.isNotEmpty()) item(key = "preset-row", contentType = "preset-row") { PresetRow(presets, actions.onApplyPreset) }
+                    item(key = "size", contentType = "size") { SizeSection(draft.maxSizeMb, actions.onMaxSize) }
                 }
                 groups.forEachIndexed { i, g -> groupItems(g, showWebApp, twoColumns, actions, ui, divider = !(searching && i == 0)) }
                 if (searching && groups.isEmpty()) {
@@ -455,6 +468,112 @@ private fun WebAppSwitch(on: Boolean, onChange: (Boolean) -> Unit) {
     }
 }
 
+/**
+ * File size: Any, 50 MB to 1 GB, or a custom number of MB typed in the last field of the row.
+ * Typing drives the value as it goes (an empty field is Any); a choice or Clear all empties
+ * the field again. Steam can't filter by size, so the note says what happens instead.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SizeSection(maxMb: Int?, onMaxSize: (Int?) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    val custom = maxMb != null && maxMb !in SizeFilter.CHOICES
+    val parsed = SizeFilter.parseCustom(text)
+    val shown = when {
+        text.isNotEmpty() && parsed == maxMb -> text // the field is what set the value (also "50")
+        custom -> maxMb.toString() // a custom value from the committed filter or a preset
+        parsed == null -> text // empty, or a wrong entry being corrected
+        else -> "" // an older entry, replaced by a choice, Clear all or Defaults
+    }
+    val invalid = shown.isNotEmpty() && SizeFilter.parseCustom(shown) == null
+    val fieldActive = shown.isNotEmpty() && !invalid
+    Column(Modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = WeSpacing.hairline, color = WeColors.line, modifier = Modifier.padding(top = WeSpacing.row))
+        SectionTitle("File size")
+        Note(
+            "Larger items are left out as results load. Items without a size stay.",
+            Modifier.padding(horizontal = WeSpacing.section),
+        )
+        FlowRow(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = WeSpacing.section, end = WeSpacing.section, top = 4.dp)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val options: List<Int?> = listOf(null) + SizeFilter.CHOICES
+            for (mb in options) {
+                ChoiceChip(
+                    label = if (mb == null) "Any" else SizeFilter.label(mb),
+                    selected = !fieldActive && mb == maxMb,
+                    onClick = {
+                        text = ""
+                        onMaxSize(mb)
+                    },
+                    modifier = Modifier.testTag(sizeChoiceTag(mb)),
+                )
+            }
+            SizeField(shown, active = fieldActive, invalid = invalid, onChange = { t ->
+                val digits = t.filter { it in '0'..'9' }.take(7)
+                text = digits
+                if (digits.isEmpty()) {
+                    onMaxSize(null)
+                } else {
+                    SizeFilter.parseCustom(digits)?.let(onMaxSize)
+                }
+            })
+        }
+        if (invalid) {
+            Text(
+                "Enter a whole number of MB, 1 or more.",
+                style = WeType.caption, color = WeColors.exc,
+                modifier = Modifier.padding(horizontal = WeSpacing.section),
+            )
+        }
+    }
+}
+
+/** The custom size: a 44 dp box (16 sp like every input) with "MB" after the number. */
+@Composable
+private fun SizeField(text: String, active: Boolean, invalid: Boolean, onChange: (String) -> Unit) {
+    val focus = LocalFocusManager.current
+    val outline = when {
+        invalid -> WeColors.exc
+        active -> WeColors.accent
+        else -> Color.Transparent
+    }
+    BasicTextField(
+        value = text,
+        onValueChange = onChange,
+        singleLine = true,
+        textStyle = WeType.input.copy(color = if (active) WeColors.accent else WeColors.text),
+        cursorBrush = SolidColor(WeColors.accent),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+        modifier = Modifier
+            .width(128.dp)
+            .height(WeSpacing.target)
+            .semantics { contentDescription = "Custom maximum size in MB" }
+            .testTag(SIZE_CUSTOM_TAG),
+        decorationBox = { inner ->
+            Row(
+                Modifier
+                    .fillMaxSize()
+                    .background(WeColors.surface2, WeShapes.control)
+                    .border(WeSpacing.hairline, outline, WeShapes.control)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f)) {
+                    if (text.isEmpty()) Text("Custom", style = WeType.input, color = WeColors.text2, maxLines = 1)
+                    inner()
+                }
+                if (text.isNotEmpty()) Text("MB", style = WeType.body, color = WeColors.text2, maxLines = 1)
+            }
+        },
+    )
+}
+
 @Composable
 private fun SectionTitle(text: String) {
     Text(
@@ -507,7 +626,7 @@ private fun PresetSection(presets: List<Preset>, ui: FilterSheetUiState, onApply
         HorizontalDivider(thickness = WeSpacing.hairline, color = WeColors.line, modifier = Modifier.padding(top = WeSpacing.row))
         SectionTitle("Presets")
         if (presets.isEmpty()) {
-            Note("A preset keeps tags, Combine, sort and search text.", Modifier.padding(horizontal = WeSpacing.section))
+            Note("A preset keeps tags, Combine, file size, sort and search text.", Modifier.padding(horizontal = WeSpacing.section))
         }
         for (p in presets) PresetRowItem(p, ui, onApply)
         WeButton(

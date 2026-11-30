@@ -85,6 +85,7 @@ private val SORT_CHROME = CHIP_PAD * 2 + CHIP_GAP + 18.dp
 
 const val FILTERS_BUTTON_TAG = "filters-button"
 const val LAYOUT_BUTTON_TAG = "layout-button"
+const val SIZE_CHIP_TAG = "chip-size"
 fun layoutOptionTag(l: BrowseLayout) = "layout-" + l.wire
 
 /**
@@ -116,8 +117,8 @@ fun rememberBarAutoHide(): BarAutoHide {
 
 /**
  * Row 1: search, layout picker, Filters (with the number of tags that differ from the
- * defaults). Row 2: a sideways strip with the sort menu, Mobile, Portrait, one chip per tag
- * that no active quick toggle shows, then Clear all. The sort label's width is worked out
+ * defaults, plus one for a size limit). Row 2: a sideways strip with the sort menu, Mobile,
+ * Portrait, the size limit, one chip per tag that no active quick toggle shows, then Clear all. The sort label's width is worked out
  * from the strip's width and the toggles' measured labels, so both toggles are always whole
  * and the next chip peeks in at the edge, at any width and text size.
  */
@@ -184,9 +185,11 @@ private fun ChipStrip(filter: FilterState, actions: BrowseActions) {
                 if (c.kind == ActiveChips.Kind.MATCH) {
                     ResetChip(c.label, onClick = { actions.onRemoveChip(c) }, description = c.spoken)
                 } else {
+                    val size = c.kind == ActiveChips.Kind.SIZE
                     ActiveChip(
                         c.label, excluded = c.kind == ActiveChips.Kind.EXCLUDE, onRemove = { actions.onRemoveChip(c) },
-                        description = c.spoken, modifier = Modifier.testTag("chip-" + c.key),
+                        description = c.spoken, modifier = Modifier.testTag(if (size) SIZE_CHIP_TAG else "chip-" + c.key),
+                        sign = !size,
                     )
                 }
             }

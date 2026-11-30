@@ -162,6 +162,50 @@ class ScreenScreenshotTest {
         captureScreenRoboImage("build/outputs/roborazzi/18_browse_sort_menu_360.png")
     }
 
+    // ---- size limit ------------------------------------------------------------------------
+
+    /** Up to 250 MB with Anime excluded: the chip, and the count line saying what Steam's total counts. */
+    private val sized: FilterState = Filters.setTag(def, "Genre:Anime", TagValue.EXC).copy(maxSizeMb = 250)
+    private val sizedResults = loaded.copy(
+        key = Filters.queryKey(sized), items = BrowseFixtures.items.filter { it.fileSize <= 250_000_000 },
+        total = 4_812, maxSizeMb = 250, hidden = 12,
+    )
+
+    @Test
+    @Config(qualifiers = W360)
+    fun browseSizeChipAndHidden360() = capture("19_browse_size_chip_hidden_360") { Browse(sizedResults, filter = sized) }
+
+    @Test
+    @Config(qualifiers = W360)
+    fun browseSizeChipAndHidden360LargeText() = capture("20_browse_size_chip_hidden_360_font130", fontScale = 1.3f) {
+        Browse(sizedResults.copy(hidden = 1_284), filter = sized)
+    }
+
+    @Test
+    @Config(qualifiers = W360)
+    fun browseSizeNothingYet360() = capture("21_browse_size_nothing_yet_360") {
+        val f = def.copy(maxSizeMb = 50)
+        Browse(BrowseResults(key = Filters.queryKey(f), total = 1_733_393, hasMore = true, maxSizeMb = 50, hidden = 180, paused = true), filter = f)
+    }
+
+    @Test
+    @Config(qualifiers = W360)
+    fun browseSizeKeepLooking360() = capture("22_browse_size_keep_looking_360") {
+        val f = def.copy(maxSizeMb = 50)
+        val small = BrowseFixtures.items.filter { it.fileSize <= 50_000_000 }
+        Browse(
+            BrowseResults(key = Filters.queryKey(f), items = small, total = 1_733_393, hasMore = true, maxSizeMb = 50, hidden = 171, paused = true),
+            filter = f, firstIndex = small.size,
+        )
+    }
+
+    @Test
+    @Config(qualifiers = W360)
+    fun browseSizeAllLarger360() = capture("23_browse_size_all_larger_360") {
+        val f = def.copy(q = "4k ocean", maxSizeMb = 50)
+        Browse(BrowseResults(key = Filters.queryKey(f), total = 7, hasMore = false, maxSizeMb = 50, hidden = 7), filter = f)
+    }
+
     // ---- chips, layouts -------------------------------------------------------------------
 
     /** Exclude Anime, include Portrait 1080 x 1920 (the phone acceptance case), plus two more. */

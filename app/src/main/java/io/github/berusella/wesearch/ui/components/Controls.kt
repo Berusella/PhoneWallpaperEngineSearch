@@ -208,6 +208,30 @@ fun QuickToggle(label: String, on: Boolean, onClick: () -> Unit, modifier: Modif
     }
 }
 
+/**
+ * One option of a single choice shown as chips (the filter sheet's File size): selected = a
+ * check, accent outline, weak accent fill and an accent 600 label (not colour alone).
+ */
+@Composable
+fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    ChipFace(
+        onClick = onClick,
+        modifier = modifier,
+        outline = if (selected) WeColors.accent else WeColors.lineStrong,
+        fill = if (selected) WeColors.accentWeak else Color.Transparent,
+        role = Role.RadioButton,
+        state = if (selected) "Selected" else "Not selected",
+    ) {
+        if (selected) Icon(WeIcons.check, contentDescription = null, tint = WeColors.accent, modifier = Modifier.size(16.dp))
+        Text(
+            label,
+            style = if (selected) WeType.strong else WeType.body,
+            color = if (selected) WeColors.accent else WeColors.text,
+            maxLines = 1,
+        )
+    }
+}
+
 /** The sort menu's button: current choice plus a caret; the label ellipsizes at [maxLabelWidth]. */
 @Composable
 fun SortChip(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, maxLabelWidth: androidx.compose.ui.unit.Dp = 140.dp) {
@@ -226,10 +250,18 @@ fun SortChip(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, 
 
 /**
  * Active filter chip: included = accent outline and "+", excluded = dashed red outline, "−"
- * and a struck label. Tapping removes it; the × says so.
+ * and a struck label. Tapping removes it; the × says so. Without [sign] (the size limit,
+ * "≤ 250 MB") the label carries its own mark.
  */
 @Composable
-fun ActiveChip(label: String, excluded: Boolean, onRemove: () -> Unit, modifier: Modifier = Modifier, description: String? = null) {
+fun ActiveChip(
+    label: String,
+    excluded: Boolean,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+    description: String? = null,
+    sign: Boolean = true,
+) {
     ChipFace(
         onClick = onRemove,
         modifier = modifier,
@@ -237,11 +269,13 @@ fun ActiveChip(label: String, excluded: Boolean, onRemove: () -> Unit, modifier:
         dashed = excluded,
         description = description ?: ((if (excluded) "Excluded " else "Included ") + label + ". Remove"),
     ) {
-        Text(
-            if (excluded) "−" else "+",
-            style = WeType.body.copy(fontWeight = FontWeight.Bold),
-            color = if (excluded) WeColors.exc else WeColors.accent,
-        )
+        if (sign) {
+            Text(
+                if (excluded) "−" else "+",
+                style = WeType.body.copy(fontWeight = FontWeight.Bold),
+                color = if (excluded) WeColors.exc else WeColors.accent,
+            )
+        }
         Text(
             label,
             style = WeType.body,

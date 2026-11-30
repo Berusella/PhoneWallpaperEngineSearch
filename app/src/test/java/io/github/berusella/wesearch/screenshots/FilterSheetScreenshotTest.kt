@@ -161,6 +161,24 @@ class FilterSheetScreenshotTest {
     fun top360LargeText() = capture("38_sheet_top_360_font130", draft = mixed, fontScale = 1.3f, scrollToKey = "head-Resolution")
 
     @Test
+    @Config(qualifiers = W360)
+    fun sizeSection360() = capture("26_sheet_size_250_360", draft = def.copy(maxSizeMb = 250), scrollToKey = "size")
+
+    @Test
+    @Config(qualifiers = W360)
+    fun sizeCustom360LargeText() = capture(
+        "27_sheet_size_custom_360_font130",
+        draft = def.copy(maxSizeMb = 750), fontScale = 1.3f, scrollToKey = "size",
+    )
+
+    @Test
+    @Config(qualifiers = W360)
+    fun sizeAnyWithPresets360() = capture(
+        "28_sheet_size_any_presets_360",
+        presets = SheetFixtures.presets + Preset("p4", "Small phone wallpapers", def.copy(maxSizeMb = 100)),
+    )
+
+    @Test
     @Config(qualifiers = W411)
     fun saveDialog411() = capture(
         "39_sheet_save_dialog_411",
