@@ -38,6 +38,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.berusella.wesearch.ui.components.WeIcons
+import io.github.berusella.wesearch.ui.components.AppBanner
+import io.github.berusella.wesearch.logic.BannerTab
+import io.github.berusella.wesearch.logic.GlobalBanner
 import io.github.berusella.wesearch.ui.theme.WeColors
 import io.github.berusella.wesearch.ui.theme.WeShapes
 import io.github.berusella.wesearch.ui.theme.WeSpacing
@@ -58,7 +61,8 @@ fun AppShell(
     modifier: Modifier = Modifier,
     downloadsBadge: Int = 0,
     /** The app-wide banner (offline, sign-in expired), above the tab's own content. */
-    banner: (@Composable () -> Unit)? = null,
+    banner: GlobalBanner? = null,
+    onBannerAction: (GlobalBanner) -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     Column(modifier.fillMaxSize().background(WeColors.bg)) {
@@ -68,7 +72,14 @@ fun AppShell(
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.statusBars),
         ) {
-            banner?.invoke()
+            if (banner != null) {
+                val bt = when (tab) {
+                    Tab.BROWSE -> BannerTab.BROWSE
+                    Tab.FAVORITES -> BannerTab.FAVORITES
+                    Tab.DOWNLOADS -> BannerTab.DOWNLOADS
+                }
+                AppBanner(banner, bt, onAction = { onBannerAction(banner) })
+            }
             Box(Modifier.weight(1f).fillMaxWidth()) { content() }
         }
         BottomNav(tab, onTab, downloadsBadge)

@@ -251,18 +251,17 @@ fun AppRoot(
                 SignInRoute(graph, settingsActions, onBack = { pop() })
             }
             null -> {
-                val b = banner
-                val bannerSlot: (@Composable () -> Unit)? = if (b == null) null else @Composable {
-                    AppBanner(b, tabOf(tab), onAction = {
+                AppShell(
+                    tab, onTab = { tab = it }, downloadsBadge = activeJobs, banner = banner,
+                    onBannerAction = { b ->
                         if (b == GlobalBanner.SIGN_IN_AGAIN) {
                             openSignIn()
                         } else {
                             graph.retryNow()
                             browse.retry()
                         }
-                    })
-                }
-                AppShell(tab, onTab = { tab = it }, downloadsBadge = activeJobs, banner = bannerSlot) {
+                    },
+                ) {
                 holder.SaveableStateProvider(tab.name) {
                     when (tab) {
                         Tab.BROWSE -> BrowseRoute(
@@ -611,10 +610,4 @@ private fun SignInRoute(graph: AppGraph, actions: ScreenActions, onBack: () -> U
         )
     }
     SignInScreen(session, signingIn, a, form, expiredReason = (conn as? ConnState.NeedsLogin)?.reason)
-}
-
-private fun tabOf(t: Tab): BannerTab = when (t) {
-    Tab.BROWSE -> BannerTab.BROWSE
-    Tab.FAVORITES -> BannerTab.FAVORITES
-    Tab.DOWNLOADS -> BannerTab.DOWNLOADS
 }

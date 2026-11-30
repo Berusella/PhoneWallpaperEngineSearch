@@ -216,7 +216,7 @@ class Stage6ScreenshotTest {
     @Composable
     private fun BrowseWith(banner: GlobalBanner, results: BrowseResults, link: LinkState) {
         val grid = rememberLazyGridState()
-        AppShell(Tab.BROWSE, onTab = {}, banner = { AppBanner(banner, BannerTab.BROWSE, {}) }) {
+        AppShell(Tab.BROWSE, onTab = {}, banner = banner) {
             BrowseScreen(Filters.DEFAULT_STATE, "", results, link, BrowseActions(onFavorite = {}), grid, favorites = BrowseFixtures.favorites)
         }
     }
@@ -244,7 +244,7 @@ class Stage6ScreenshotTest {
             jobs = DownloadsFixtures.queue, paused = true, library = DownloadsFixtures.library, storageGranted = true,
             folder = DownloadsFixtures.ROOT, pausedBanner = false,
         )
-        AppShell(Tab.DOWNLOADS, onTab = {}, downloadsBadge = DownloadJobs.activeCount(ui.jobs), banner = { AppBanner(GlobalBanner.SIGN_IN_AGAIN, BannerTab.DOWNLOADS, {}) }) {
+        AppShell(Tab.DOWNLOADS, onTab = {}, downloadsBadge = DownloadJobs.activeCount(ui.jobs), banner = GlobalBanner.SIGN_IN_AGAIN) {
             DownloadsScreen(ui, DownloadsSection.QUEUE, {}, DownloadsActions())
         }
     }
@@ -256,7 +256,7 @@ class Stage6ScreenshotTest {
             jobs = DownloadsFixtures.queue, paused = false, library = DownloadsFixtures.library, storageGranted = true,
             folder = DownloadsFixtures.ROOT, waiting = true,
         )
-        AppShell(Tab.DOWNLOADS, onTab = {}, downloadsBadge = DownloadJobs.activeCount(ui.jobs), banner = { AppBanner(GlobalBanner.OFFLINE, BannerTab.DOWNLOADS, {}) }) {
+        AppShell(Tab.DOWNLOADS, onTab = {}, downloadsBadge = DownloadJobs.activeCount(ui.jobs), banner = GlobalBanner.OFFLINE) {
             DownloadsScreen(ui, DownloadsSection.QUEUE, {}, DownloadsActions())
         }
     }
