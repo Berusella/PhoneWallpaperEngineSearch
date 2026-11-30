@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -270,12 +271,15 @@ private fun AddById(initial: String, onAdd: (Long) -> Unit) {
     var text by rememberSaveable { mutableStateOf(initial) }
     var tried by remember { mutableStateOf(initial.isNotEmpty()) }
     val id = WorkshopIds.parse(text)
+    val focus = LocalFocusManager.current
     fun submit() {
         tried = true
         if (id != null) {
             onAdd(id)
             text = ""
             tried = false
+            // The keyboard goes away so the new row shows.
+            focus.clearFocus()
         }
     }
     Column(Modifier.padding(start = WeSpacing.section, end = WeSpacing.section, top = WeSpacing.row, bottom = 4.dp)) {
@@ -326,7 +330,7 @@ private fun EmptyState(title: String, text: String) {
 @Composable
 private fun FolderLine(folder: String, onRescan: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(start = WeSpacing.section, end = 4.dp, top = 4.dp),
+        Modifier.fillMaxWidth().padding(start = WeSpacing.section, end = 4.dp, top = 4.dp, bottom = WeSpacing.gutter),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -365,7 +369,8 @@ private fun QueueRow(j: Job, paused: Boolean, expanded: Boolean, onToggleLog: ()
         j.state == JobState.DONE -> j.error // phone note for Web/Application/unknown type
         else -> null
     }
-    val error = if (!j.state.active && j.state != JobState.DONE) j.error else null
+    // A cancel is the user's own choice: its note is plain text, not a warning.
+    val error = if (!j.state.active && j.state != JobState.DONE && j.state != JobState.CANCELLED) j.error else null
     DownloadRow(
         DownloadRowModel(
             title = j.title.ifBlank { "Item ${j.id}" },
@@ -379,6 +384,7 @@ private fun QueueRow(j: Job, paused: Boolean, expanded: Boolean, onToggleLog: ()
         image = { JobThumb(j.previewUrl) },
         extra = {
             note?.let { Text(it, style = WeType.caption, color = if (j.state == JobState.DONE) WeColors.warn else WeColors.text2) }
+            if (j.state == JobState.CANCELLED) j.error?.let { Text(it, style = WeType.body, color = WeColors.text2) }
             if (j.state == JobState.DONE && j.dir != null) PathLine(j.dir, actions.onCopyPath)
             if (expanded && j.log.isNotEmpty()) LogBox(j.log)
         },

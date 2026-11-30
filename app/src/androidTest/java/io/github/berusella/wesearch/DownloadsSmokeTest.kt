@@ -103,7 +103,8 @@ class DownloadsSmokeTest {
 
             // Downloaded: both folders listed; the complete one shows its local preview.
             compose.onNodeWithTag(DL_SECTION_DONE_TAG).performClick()
-            compose.waitUntil(timeoutMillis = 10_000) { compose.onAllNodesWithTag(DL_LIB_ROW_TAG).fetchSemanticsNodes().size >= 2 }
+            compose.waitUntil(timeoutMillis = 10_000) { graph.library.state.value.items.size == 2 }
+            compose.waitUntil(timeoutMillis = 10_000) { compose.onAllNodesWithTag(DL_LIB_ROW_TAG).fetchSemanticsNodes().isNotEmpty() }
             val lib = graph.library.state.value
             say(
                 "downloads: library ${lib.items.size} item(s): " +
@@ -121,7 +122,7 @@ class DownloadsSmokeTest {
             compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithTag("dl-delete-confirm").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Delete").performClick()
             compose.waitUntil(timeoutMillis = 10_000) { !dir.exists() && graph.library.state.value.items.none { it.id == fakeId } }
-            compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithTag(DL_LIB_ROW_TAG).fetchSemanticsNodes().size == 1 }
+            compose.waitUntil(timeoutMillis = 5_000) { graph.library.state.value.items.map { it.id } == listOf(halfId) }
             say("downloads: deleted ${dir.name} (folder gone: ${!dir.exists()}); ${graph.library.state.value.items.size} item(s) left")
         } finally {
             graph.queue.remove(linkId)
