@@ -39,6 +39,28 @@ private val HELP = """
                                 (--anonymous: test the request path without an account;
                                 Steam will refuse Wallpaper Engine content.)
       anon                      Log on anonymously (connectivity test, no account needed).
+      query [OPTIONS]           Search the Workshop over the Steam connection (no Web API key).
+                                Prints the total, the next cursor and record lines.
+            --anonymous         no account (otherwise the saved login is used)
+            --text T            search text (quotes make a phrase: '"three body"')
+            --sort S            popular (default), recent, subscribed, top, updated, relevance
+            --days N|all        trend window for popular: 1, 7 (default), 30, 90, 180, 365, all
+            --tag Group:Tag     include a tag, repeatable ('Type:Scene', 'Age Rating:Mature')
+            --exclude Tag       exclude a tag, repeatable
+            --match M           group (default: OR within a group, AND across), all, any
+            --cursor C          continue from a next cursor
+            --n N               items per page (default 30, max 100; 0 = total only)
+            --pages P           follow the cursor for P pages (checks duplicates and the end)
+            --delay MS          pause between pages (default 1000)
+            --rows R            item rows to print per page (default 10)
+            --return LIST       return flags: tags,votes,short,previews,details,children,kv or none
+            --language L        QueryFiles language number
+            --fields            count which item fields Steam filled
+      item [--anonymous] ID...  Full details for Workshop items.
+      names [--anonymous] [--friends] STEAMID... | --from-query N
+                                Author names (Player.GetPlayerLinkDetails; --friends uses
+                                persona state requests). --from-query N takes the creators of
+                                the first N popular items.
       auth-probe [SECONDS]      Test waiting for Steam Guard without an account: start a QR
                                 sign-in nobody scans and keep it alive for SECONDS (default
                                 150), reconnecting as needed. Exit 0 if it stayed valid.
@@ -87,7 +109,9 @@ class Cli {
         installLogListener()
         installShutdownHook()
         val probeSeconds = if (command == "auth-probe") args.firstOrNull()?.toLongOrNull() ?: 150L else 0L
-        val defaultTimeout = when (command) { "login" -> 1200L; "download" -> 3600L; "auth-probe" -> probeSeconds + 120; else -> 90L }
+        val defaultTimeout = when (command) {
+            "login" -> 1200L; "download" -> 3600L; "auth-probe" -> probeSeconds + 120; "query", "item", "names" -> 600L; else -> 90L
+        }
         startWatchdog(timeoutSec ?: defaultTimeout)
 
         return try {
@@ -96,6 +120,25 @@ class Cli {
                 "whoami" -> if (args.isEmpty()) whoami() else usage("whoami takes no arguments")
                 "login" -> login(args)
                 "download" -> download(args)
+                "query" -> catalog(args) { s, a -> CatalogCli.query(s, CatalogCli.parseQuery(a)) }
+                "item" -> catalog(args) { s, a ->
+                    val ids = a.map { it.toLongOrNull()?.takeIf { v -> v > 0 } ?: throw IllegalArgumentException("'$it' is not a Workshop item id") }
+                    if (ids.isEmpty()) throw IllegalArgumentException("item needs at least one id")
+                    CatalogCli.item(s, ids)
+                }
+                "names" -> catalog(args) { s, a ->
+                    val friends = a.remove("--friends")
+                    val from = a.indexOf("--from-query")
+                    val ids = if (from >= 0) {
+                        val n = a.getOrNull(from + 1)?.toIntOrNull()?.takeIf { it in 1..100 }
+                            ?: throw IllegalArgumentException("--from-query needs 1-100")
+                        CatalogCli.creatorsFromQuery(s, n)
+                    } else {
+                        a.map { it.toLongOrNull() ?: throw IllegalArgumentException("'$it' is not a SteamID64") }
+                    }
+                    if (ids.isEmpty()) throw IllegalArgumentException("names needs SteamID64s or --from-query N")
+                    CatalogCli.names(s, ids, friends)
+                }
                 "auth-probe" -> if (args.size <= 1 && probeSeconds in 1..3600) authProbe(probeSeconds) else usage("auth-probe takes SECONDS (1-3600)")
                 else -> usage("unknown command '$command'")
             }
@@ -125,6 +168,37 @@ class Cli {
         out("anonymous logon: ${r.describe}, steamid ${r.steamId}, ${ms} ms")
         printMemory()
         return if (r.ok) EXIT_OK else EXIT_FAIL
+    }
+
+    /**
+     * Logs on (anonymously with --anonymous, else with the saved login) and runs [body].
+     * Arguments are checked before connecting, so a typo costs no Steam request.
+     */
+    private fun catalog(argv: MutableList<String>, body: (SteamSession, MutableList<String>) -> Int): Int {
+        val anonymous = argv.remove("--anonymous")
+        if (command == "query") {
+            try {
+                CatalogCli.parseQuery(argv)
+            } catch (e: IllegalArgumentException) {
+                return usage(e.message ?: "bad arguments")
+            }
+        }
+        val store = TokenStore(TokenStore.defaultDataDir())
+        val login = if (anonymous) null else (loadLoginOrExplain(store) ?: return EXIT_USAGE)
+        val s = newSession()
+        val t0 = System.nanoTime()
+        s.connect()
+        val r = if (login == null) s.logOnAnonymous() else s.logOnWithRefreshToken(login.accountName, login.refreshToken)
+        if (!r.ok) {
+            out("logon failed: ${r.describe}")
+            return if (login == null) EXIT_FAIL else explainRejected(r, store)
+        }
+        out("logged on (${if (login == null) "anonymous" else "saved login"}) in ${(System.nanoTime() - t0) / 1_000_000} ms")
+        return try {
+            body(s, argv)
+        } catch (e: IllegalArgumentException) {
+            usage(e.message ?: "bad arguments")
+        }
     }
 
     private fun authProbe(seconds: Long): Int {
