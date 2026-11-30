@@ -217,7 +217,7 @@ private fun Body(
                         "Open on Steam",
                         onClick = { actions.onOpenSteam(item.id) },
                         kind = WeButtonKind.QUIET,
-                        icon = WeIcons.openInNew,
+                        // No icon: at 1.3x text the label must still fit on one line at 360 dp.
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -247,7 +247,7 @@ private fun ConfirmDialog(item: WorkshopItem, onDismiss: () -> Unit, onConfirm: 
     val first = type.firstOrNull()?.lowercaseChar() ?: ' '
     val article = if (first in "aeiou") "an" else "a"
     Dialog(onDismissRequest = onDismiss) {
-        DialogCard {
+        DialogCard(Modifier.padding(horizontal = WeSpacing.section)) {
             DialogTitle("Download $article $type wallpaper?")
             Text(
                 (RecordLine.phoneWarning(item.type)?.let { "$it " } ?: "") + "Download it anyway?",

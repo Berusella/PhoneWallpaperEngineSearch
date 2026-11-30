@@ -89,8 +89,9 @@ class DetailScreenshotTest {
     /** Scrolls the detail screen so the node tagged [tag] starts just under the top bar. */
     private fun scrollTo(scroll: ScrollState, tag: String) {
         compose.waitForIdle()
-        val top = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.top
-        val viewport = compose.onNodeWithTag(DETAIL_SCROLL_TAG).fetchSemanticsNode().boundsInRoot.top
+        // positionInRoot is not clipped to the viewport (boundsInRoot is, for nodes below the fold).
+        val top = compose.onNodeWithTag(tag).fetchSemanticsNode().positionInRoot.y
+        val viewport = compose.onNodeWithTag(DETAIL_SCROLL_TAG).fetchSemanticsNode().positionInRoot.y
         val margin = 24f * compose.density.density
         compose.runOnUiThread { scroll.dispatchRawDelta(top - viewport - margin) }
         compose.waitForIdle()
@@ -283,6 +284,6 @@ class DetailScreenshotTest {
         private const val SHOT = "shot"
         const val W360 = "w360dp-h740dp-xxhdpi"
         const val W411 = "w411dp-h822dp-xxhdpi"
-        const val W360_TALL = "w360dp-h1100dp-xxhdpi"
+        const val W360_TALL = "w360dp-h1300dp-xxhdpi"
     }
 }

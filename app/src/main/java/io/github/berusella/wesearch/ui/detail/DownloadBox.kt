@@ -69,7 +69,7 @@ fun DownloadBox(state: DlButton, actions: DownloadBoxActions, modifier: Modifier
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(DlButtons.runningLabel(state), style = WeType.strong.copy(fontFeatureSettings = "tnum"), color = WeColors.text)
-                        if (state.percent != null && !state.cancelling) Text(state.stage, style = WeType.caption, color = WeColors.text2)
+                        if (state.percent != null && !state.cancelling && !state.stage.equals("Downloading", ignoreCase = true)) Text(state.stage, style = WeType.caption, color = WeColors.text2)
                     }
                     WeButton("Cancel", onClick = actions.onCancel, kind = WeButtonKind.TEXT, enabled = !state.cancelling)
                 }
