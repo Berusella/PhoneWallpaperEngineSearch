@@ -13,10 +13,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlinx.coroutines.runBlocking
+import weworkshop.steam.CmCatalog
 import weworkshop.steam.CryptoCheck
 import weworkshop.steam.DownloadBookkeeping
+import weworkshop.steam.RecordLine
 import weworkshop.steam.SteamSession
 import weworkshop.steam.WorkshopDownloader
+import weworkshop.steam.WorkshopQuery
 import weworkshop.steam.ZstdCheck
 
 /**
@@ -107,4 +111,29 @@ class SmokeTest {
             assertTrue(s.isLoggedOn)
         }
     }
+
+    /**
+     * Keyless Workshop search: PublishedFile.QueryFiles over the CM connection on an anonymous
+     * logon, as the app's browse screen will use it. Logs the total and the first three titles,
+     * then tries author names for those items (logged only; not asserted).
+     */
+    @Test
+    fun anonymousQueryFiles() {
+        SteamSession { say("steam: $it") }.use { s ->
+            s.connect(timeoutSec = 60)
+            val r = s.logOnAnonymous(timeoutSec = 60)
+            assertTrue("anonymous logon failed: ${r.describe}", r.ok)
+            val catalog = CmCatalog(s)
+            val start = System.nanoTime()
+            val page = runBlocking { catalog.query(WorkshopQuery(perPage = 10)) }
+            val ms = (System.nanoTime() - start) / 1_000_000
+            say("anonymous queryFiles: total ${page.total}, ${page.items.size} items, more ${page.hasMore}, $ms ms")
+            page.items.take(3).forEachIndexed { i, item -> say("  ${i + 1}. ${item.title} | ${RecordLine.text(item)}") }
+            val names = runCatching { runBlocking { catalog.personaNames(page.items.map { it.creatorId }) } }
+            say("anonymous persona names: " + names.fold({ "${it.size} of ${page.items.map { i -> i.creatorId }.distinct().size}" }, { "failed: ${it.message}" }))
+            assertTrue("no total", page.total > 0)
+            assertTrue("no items", page.items.isNotEmpty())
+        }
+    }
 }
+

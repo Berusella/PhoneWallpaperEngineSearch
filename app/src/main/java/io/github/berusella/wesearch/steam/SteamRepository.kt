@@ -29,11 +29,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import weworkshop.steam.AuthFailure
 import weworkshop.steam.AuthListener
+import weworkshop.steam.CmCatalog
 import weworkshop.steam.CredentialsAuthFlow
 import weworkshop.steam.CryptoCheck
 import weworkshop.steam.GuardKind
+import weworkshop.steam.RecordLine
 import weworkshop.steam.SteamSession
 import weworkshop.steam.WorkshopDownloader
+import weworkshop.steam.WorkshopQuery
 import weworkshop.steam.ZstdCheck
 import java.io.File
 
@@ -92,6 +95,7 @@ class SteamRepository(private val context: Context, private val tokens: TokenSto
             signInWithSavedLogin()
         } else {
             log("No saved login; sign in with username and password")
+            anonymousSelfTest()
         }
     }
 
@@ -142,6 +146,7 @@ class SteamRepository(private val context: Context, private val tokens: TokenSto
             log("Licenses: ${lic.size}")
             useSession(s, lic)
             _session.value = SessionState.SignedIn(lic.size)
+            workshopSelfTest(s)
             return s
         } catch (e: CancellationException) {
             s.close()
@@ -219,6 +224,7 @@ class SteamRepository(private val context: Context, private val tokens: TokenSto
                 log("Licenses: ${lic.size}")
                 useSession(s, lic)
                 outcome = SessionState.SignedIn(lic.size)
+                workshopSelfTest(s)
             } catch (e: CancellationException) {
                 s.close()
                 log("Sign-in cancelled")
@@ -313,6 +319,57 @@ class SteamRepository(private val context: Context, private val tokens: TokenSto
         steam?.takeIf { it.isLoggedOn }?.let { return it }
         log("The Steam connection was lost; signing in again with the saved login")
         return tokenLogon()
+    }
+
+    // ---- Workshop query self-test (Stage 1 spike) ---------------------------------------
+
+    @Volatile private var signedInSelfTestDone = false
+
+    /**
+     * One Workshop search over the signed-in session (no Web API key), logged so the user's
+     * Copy log shows that keyless browsing works on the phone. Once per process.
+     */
+    private fun workshopSelfTest(s: SteamSession) {
+        if (signedInSelfTestDone) return
+        signedInSelfTestDone = true
+        scope.launch { runSelfTest(s, "signed in") }
+    }
+
+    /** The same search on a separate anonymous connection, before anyone signs in. */
+    private fun anonymousSelfTest() {
+        scope.launch {
+            val s = newSession()
+            try {
+                runInterruptible { s.connect() }
+                val r = runInterruptible { s.logOnAnonymous() }
+                if (!r.ok) {
+                    log("Workshop query self-test: anonymous logon failed (${r.describe})")
+                    return@launch
+                }
+                runSelfTest(s, "anonymous")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e("Workshop query self-test (anonymous) could not connect", e)
+            } finally {
+                s.close()
+            }
+        }
+    }
+
+    private suspend fun runSelfTest(s: SteamSession, how: String) {
+        try {
+            val start = System.nanoTime()
+            val page = CmCatalog(s).query(WorkshopQuery(perPage = 5))
+            val ms = (System.nanoTime() - start) / 1_000_000
+            val first = page.items.firstOrNull()
+            log("Workshop query self-test: total ${page.total}, first: ${first?.title ?: "(no items)"}")
+            log("Workshop query self-test ran $how in $ms ms; first item ${first?.let { RecordLine.text(it) } ?: "-"}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.e("Workshop query self-test ($how) failed", e)
+        }
     }
 
     // ---- download ---------------------------------------------------------------------
