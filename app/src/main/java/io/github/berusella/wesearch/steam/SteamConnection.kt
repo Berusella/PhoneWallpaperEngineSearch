@@ -265,6 +265,7 @@ class SteamConnection(
                 if (!install(l)) {
                     // Signed out while this logon ran: don't resurrect the old account.
                     closeQuietly(h)
+                    if (requireUser) throw NotSignedInException("Signed out")
                     login = null
                     continue
                 }

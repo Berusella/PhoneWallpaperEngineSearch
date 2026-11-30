@@ -2,7 +2,10 @@ package io.github.berusella.wesearch.steam
 
 import `in`.dragonbra.javasteam.enums.EResult
 import `in`.dragonbra.javasteam.steam.handlers.steamapps.License
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -125,8 +128,12 @@ class MemoryLogins(var login: SavedLogin? = null) : LoginStore {
 class SteamConnectionTest {
     private val log = mutableListOf<String>()
 
+    /**
+     * The connection's own scope on the test scheduler. Not backgroundScope: advanceUntilIdle()
+     * skips background work, and the reconnect loop and the sign-in are exactly what is tested.
+     */
     private fun TestScope.connection(steam: FakeSteam, logins: MemoryLogins = MemoryLogins()) = SteamConnection(
-        scope = backgroundScope,
+        scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
         factory = steam.factory(),
         tokens = logins,
         log = { log += it },
