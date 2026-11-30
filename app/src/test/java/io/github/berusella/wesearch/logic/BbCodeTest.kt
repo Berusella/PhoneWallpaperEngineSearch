@@ -203,4 +203,33 @@ class BbCodeTest {
         assertEquals(listOf("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), links("[previewyoutube=dQw4w9WgXcQ;full][/previewyoutube]"))
         assertTrue(links("[previewyoutube=bad id!;full][/previewyoutube]").isEmpty())
     }
+
+    // ---- real descriptions (public Workshop items, fetched anonymously with `we-spike.jar item --description`) ----
+
+    private fun fixture(id: String): String =
+        requireNotNull(javaClass.getResourceAsStream("/descriptions/$id.txt")) { "missing fixture $id" }.readBytes().toString(Charsets.UTF_8)
+
+    @Test
+    fun realDescriptionsParseSafely() {
+        val cat = parse(fixture("3299228616"))
+        assertSafe(cat)
+        assertEquals(listOf("https://steamcommunity.com/sharedfiles/filedetails/?id=3289988463"), BbCode.links(cat))
+        assertTrue(BbCode.plainText(cat).startsWith("Music: sorrow"))
+        val three = parse(fixture("3509243656"))
+        assertSafe(three)
+        val t = BbCode.plainText(three)
+        assertTrue(t.contains("Symplectic Integrator") && t.contains("v3.8.2"))
+        assertTrue(BbCode.links(three).isEmpty())
+        assertTrue(three.count { it == BbNode.Break } > 40)
+    }
+
+    /** Steam-style layout (invented text): headings used as rules, a link label with a leading space, emoji. */
+    @Test
+    fun steamStyleHeadingsAndLabels() {
+        val nodes = parse("[h1] ----------[/h1]\n\n[b]More [url=https://steamcommunity.com/sharedfiles/filedetails/?id=1] here[/url][/b]\n[b]\uD83C\uDFA8 Art by[url=https://example.com/artist] Someone[/url][/b]\n[h1]Tags[/h1]\n- Retro\n- Neon")
+        assertSafe(nodes)
+        assertEquals(listOf("https://steamcommunity.com/sharedfiles/filedetails/?id=1", "https://example.com/artist"), BbCode.links(nodes))
+        assertEquals(2, nodes.count { it is BbNode.Heading })
+        assertTrue(BbCode.plainText(nodes).endsWith("- Retro\n- Neon"))
+    }
 }
