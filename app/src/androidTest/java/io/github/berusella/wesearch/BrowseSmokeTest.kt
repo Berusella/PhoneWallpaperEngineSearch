@@ -3,12 +3,24 @@ package io.github.berusella.wesearch
 import android.util.Log
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.berusella.wesearch.log.AppLog
 import io.github.berusella.wesearch.steam.LinkState
 import io.github.berusella.wesearch.ui.MainActivity
+import io.github.berusella.wesearch.logic.BrowseLayout
 import io.github.berusella.wesearch.ui.browse.BROWSE_TILE_TAG
+import io.github.berusella.wesearch.ui.browse.BrowseViewModel
+import io.github.berusella.wesearch.ui.browse.FILTERS_BUTTON_TAG
+import io.github.berusella.wesearch.ui.browse.LAYOUT_BUTTON_TAG
+import io.github.berusella.wesearch.ui.browse.layoutOptionTag
+import io.github.berusella.wesearch.ui.filters.FILTER_APPLY_TAG
+import io.github.berusella.wesearch.ui.filters.TAG_FIND_TAG
+import io.github.berusella.wesearch.ui.filters.tagRowTag
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -19,8 +31,10 @@ import weworkshop.steam.WorkshopQuery
 /**
  * Launches the real app and waits for the Browse grid to show tiles from a LIVE anonymous
  * Workshop query (no account). Then takes a real screenshot (screencap, as `adb exec-out
- * screencap -p` does) into /data/local/tmp/emu-browse.png for CI to pull, and checks that the
- * anonymous session survives 75 s idle (Steam's heartbeats) before one more query.
+ * screencap -p` does) into /data/local/tmp/emu-browse.png for CI to pull; opens the filter
+ * sheet, includes Anime, applies and waits for a different total; switches to the list layout
+ * and takes emu-browse-list.png; and checks that the anonymous session survives 75 s idle
+ * (Steam's heartbeats) before one more query.
  *
  * Without a network path to Steam the test is skipped with a distinct log line, not failed.
  */
@@ -62,6 +76,41 @@ class BrowseSmokeTest {
         ui.executeShellCommand("screencap -p /data/local/tmp/emu-browse.png").close()
         Thread.sleep(2_000)
         say("browse: screencap written to /data/local/tmp/emu-browse.png")
+
+        // Filters: include Genre:Anime in the sheet, Apply, and wait for Steam's answer.
+        val vm = arrayOfNulls<BrowseViewModel>(1)
+        compose.runOnUiThread { vm[0] = ViewModelProvider(compose.activity)[BrowseViewModel::class.java] }
+        val browse = vm[0]!!
+        val before = browse.results.value
+        compose.onNodeWithTag(FILTERS_BUTTON_TAG).performClick()
+        compose.waitUntil(timeoutMillis = 10_000) { compose.onAllNodesWithTag(TAG_FIND_TAG).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(TAG_FIND_TAG).performTextInput("Anime")
+        compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithTag(tagRowTag("Genre:Anime")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(tagRowTag("Genre:Anime")).performClick()
+        compose.onNodeWithTag(FILTER_APPLY_TAG).performClick()
+        val t0 = System.nanoTime()
+        compose.waitUntil(timeoutMillis = 60_000) {
+            val r = browse.results.value
+            r.key != before.key && r.items.isNotEmpty() && r.total != null && !r.loading
+        }
+        val after = browse.results.value
+        say(
+            "filters: include Genre:Anime -> total ${before.total} -> ${after.total} after ${(System.nanoTime() - t0) / 1_000_000} ms; " +
+                "filter ${browse.filter.value.tags.keys.sorted()}",
+        )
+        if (after.total == before.total) throw AssertionError("the total did not change after including Anime: ${after.total}")
+        compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithTag("chip-Genre:Anime").fetchSemanticsNodes().isNotEmpty() }
+
+        // Layout: switch to the list, no new query.
+        val requests = WeApp.graph(compose.activity).catalog.requests
+        compose.onNodeWithTag(LAYOUT_BUTTON_TAG).performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithTag(layoutOptionTag(BrowseLayout.LIST)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(layoutOptionTag(BrowseLayout.LIST)).performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { browse.settings.value.browseLayout == BrowseLayout.LIST }
+        Thread.sleep(6_000)
+        ui.executeShellCommand("screencap -p /data/local/tmp/emu-browse-list.png").close()
+        Thread.sleep(2_000)
+        say("layout: list; Steam requests during the switch: ${WeApp.graph(compose.activity).catalog.requests - requests}; screencap emu-browse-list.png")
 
         // An anonymous logged-on session gets heartbeats: it should still be the same one after 75 s.
         val connectsBefore = graph.connection.connects

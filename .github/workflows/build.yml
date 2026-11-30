@@ -241,5 +241,6 @@ jobs:
             app/build/outputs/androidTest-results/
             emulator-logcat.txt
             emu-browse.png
+            emu-browse-list.png
           retention-days: 7
           if-no-files-found: ignore
