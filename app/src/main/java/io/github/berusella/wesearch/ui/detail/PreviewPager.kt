@@ -199,7 +199,7 @@ private fun PreviewImage(
     val src = remember(url, widthPx) { Thumbnails.resized(url, Thumbnails.detailSize(widthPx)) }
     val scope = rememberCoroutineScope()
     var failed by remember(src) { mutableStateOf(false) }
-    val still = remember(src) { ImageRequest.Builder(context).data(src).build() }
+    val still = remember(src) { PreviewRequests.still(context, src) }
     Box(modifier.fillMaxSize().testTag(PREVIEW_IMAGE_TAG)) {
         // The still picture stays underneath, so starting the animation never flashes empty.
         AsyncImage(
@@ -217,16 +217,7 @@ private fun PreviewImage(
             modifier = Modifier.fillMaxSize(),
         )
         if (playing) {
-            val animated = remember(src) {
-                ImageRequest.Builder(context)
-                    .data(src) // same bytes as the still, from the disk cache
-                    .decoderFactory(AnimatedImageDecoder.Factory())
-                    // Not the still's memory entry (that is a single bitmap), and not kept: an
-                    // animation holds several MB of frames.
-                    .memoryCacheKey("$src#animated")
-                    .memoryCachePolicy(CachePolicy.DISABLED)
-                    .build()
-            }
+            val animated = remember(src) { PreviewRequests.animated(context, src) }
             AsyncImage(
                 model = animated,
                 contentDescription = null,
@@ -253,6 +244,27 @@ private fun PreviewImage(
             Icon(WeIcons.image, contentDescription = null, tint = WeColors.control, modifier = Modifier.align(Alignment.Center).size(32.dp))
         }
     }
+}
+
+/**
+ * The two requests for a preview. Stage 5 asked for the animation by changing the decoder (and
+ * the memory cache policy) of the still's request on the same AsyncImage; Coil's AsyncImage
+ * compares models with [coil3.compose.AsyncImageModelEqualityDelegate.Default] (data, memory
+ * and disk cache keys, size, scale, precision), which ignores both, so it kept the still and
+ * never ran the animated request: Play did nothing. The animated request now has its own memory
+ * cache key and its own AsyncImage over the still.
+ */
+object PreviewRequests {
+    fun still(context: Context, src: String): ImageRequest = ImageRequest.Builder(context).data(src).build()
+
+    fun animated(context: Context, src: String): ImageRequest = ImageRequest.Builder(context)
+        .data(src) // same bytes as the still, from the disk cache (the resizer keeps a GIF's frames)
+        .decoderFactory(AnimatedImageDecoder.Factory())
+        // Not the still's memory entry (a single bitmap), and not kept: an animation holds
+        // several MB of frames.
+        .memoryCacheKey("$src#animated")
+        .memoryCachePolicy(CachePolicy.DISABLED)
+        .build()
 }
 
 /**
