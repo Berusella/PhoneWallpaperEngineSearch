@@ -78,9 +78,8 @@ class BrowseSmokeTest {
         say("browse: screencap written to /data/local/tmp/emu-browse.png")
 
         // Filters: include Genre:Anime in the sheet, Apply, and wait for Steam's answer.
-        val vm = arrayOfNulls<BrowseViewModel>(1)
-        compose.runOnUiThread { vm[0] = ViewModelProvider(compose.activity)[BrowseViewModel::class.java] }
-        val browse = vm[0]!!
+        // The activity's own view model (already created, so the provider returns that instance).
+        val browse = compose.runOnUiThread { ViewModelProvider(compose.activity)[BrowseViewModel::class.java] }
         val before = browse.results.value
         compose.onNodeWithTag(FILTERS_BUTTON_TAG).performClick()
         compose.waitUntil(timeoutMillis = 10_000) { compose.onAllNodesWithTag(TAG_FIND_TAG).fetchSemanticsNodes().isNotEmpty() }

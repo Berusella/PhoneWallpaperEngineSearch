@@ -97,7 +97,7 @@ class FilterSheetActions(
     val onClose: () -> Unit = {},
     val onApplyPreset: (String) -> Unit = {},
     val onSavePreset: (String) -> Unit = {},
-    val onRenamePreset: (String, String) -> Unit = {},
+    val onRenamePreset: (String, String) -> Unit = { _, _ -> },
     val onDeletePreset: (String) -> Unit = {},
 )
 

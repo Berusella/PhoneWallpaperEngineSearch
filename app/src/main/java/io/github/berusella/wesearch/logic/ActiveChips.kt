@@ -53,8 +53,8 @@ object ActiveChips {
         chips.isNotEmpty() || Filters.countTags(state) > 0 || state.q.isNotBlank() || !Filters.isDefaultSort(state)
 
     /** The state after the chip's remove action. */
-    fun remove(state: FilterState, chip: Chip): FilterState = when (chip.kind) {
-        Kind.MATCH -> state.copy(match = "group")
-        else -> Filters.setTag(state, chip.key ?: return state, null)
+    fun remove(state: FilterState, chip: Chip): FilterState {
+        if (chip.kind == Kind.MATCH) return state.copy(match = "group")
+        return Filters.setTag(state, chip.key ?: return state, null)
     }
 }
