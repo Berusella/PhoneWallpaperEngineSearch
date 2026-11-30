@@ -1,6 +1,7 @@
 package io.github.berusella.wesearch.ui.detail
 
 import android.content.Context
+import android.graphics.drawable.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.ColorPainter
@@ -34,12 +37,16 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import coil3.DrawableImage
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.gif.AnimatedImageDecoder
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import io.github.berusella.wesearch.log.AppLog
+import io.github.berusella.wesearch.logic.ImageKind
 import io.github.berusella.wesearch.ui.components.WeIcons
 import io.github.berusella.wesearch.ui.images.Thumbnails
 import io.github.berusella.wesearch.ui.theme.WeColors
@@ -47,22 +54,44 @@ import io.github.berusella.wesearch.ui.theme.WeShapes
 import io.github.berusella.wesearch.ui.theme.WeSpacing
 import io.github.berusella.wesearch.ui.theme.WeType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okio.buffer
 
 const val PREVIEW_PAGER_TAG = "detail-previews"
 const val PREVIEW_PLAY_TAG = "detail-preview-play"
+const val PREVIEW_IMAGE_TAG = "detail-preview-image"
+
+/** What a preview page can do; [PreviewPager] shows the Play control only for [ANIMATED]. */
+enum class PreviewMotion { UNKNOWN, STILL, ANIMATED }
 
 /**
  * The detail screen's pictures: the main preview and the item's extra images, swiped
  * sideways, with "2 / 5" in the corner. Pictures arrive through Steam's resizer at a size for
- * the screen and show whole (fit). A GIF shows its first frame; "Play" animates that one
- * picture (coil-gif's decoder on that request only) until it is stopped or swiped away.
- * [gifPages] tells screenshots which pages to treat as GIFs (there is no disk cache to look at).
+ * the screen and show whole (fit); the resizer keeps a GIF's frames, so the cached file is the
+ * animation itself.
+ *
+ * Whether a page is animated is read from the downloaded bytes (GIF with more than one frame,
+ * or animated WebP), never from the URL. An animated page plays when tapped anywhere (or by
+ * itself with [autoPlay], "Animate previews" in Settings); a second tap stops it. One animated
+ * picture at a time: swiping away stops it. Still pictures have no Play control at all.
+ * [gifPages] tells screenshots which pages to treat as animated (there is no disk cache to read).
  */
 @Composable
-fun PreviewPager(urls: List<String>, modifier: Modifier = Modifier, gifPages: Set<Int>? = null) {
+fun PreviewPager(
+    urls: List<String>,
+    modifier: Modifier = Modifier,
+    gifPages: Set<Int>? = null,
+    autoPlay: Boolean = false,
+    /**
+     * What each picture turned out to be, by URL. Keyed by URL and kept across changes of
+     * [urls]: the list grows when the full details arrive, and a page that already loaded
+     * does not load (or report) again. Stage 5 keyed this by page and reset it with the list,
+     * which lost the answer for the main preview and hid Play (the phone bug).
+     */
+    motion: SnapshotStateMap<String, PreviewMotion> = remember { mutableStateMapOf() },
+) {
     if (urls.isEmpty()) {
         Box(modifier.background(WeColors.surface).testTag(PREVIEW_PAGER_TAG), contentAlignment = Alignment.Center) {
             Icon(WeIcons.image, contentDescription = "No preview", tint = WeColors.control, modifier = Modifier.size(32.dp))
@@ -71,24 +100,70 @@ fun PreviewPager(urls: List<String>, modifier: Modifier = Modifier, gifPages: Se
     }
     Box(modifier.background(WeColors.surface).testTag(PREVIEW_PAGER_TAG)) {
         val pager = rememberPagerState { urls.size }
-        var playing by remember(urls) { mutableStateOf<Int?>(null) }
-        val gifs = remember(urls) { mutableStateMapOf<Int, Boolean>() }
-        val current = pager.currentPage
+        // The playing picture and the ones the user stopped, by URL (stable when the list grows).
+        var playingUrl by remember { mutableStateOf<String?>(null) }
+        val stopped = remember { mutableStateMapOf<String, Boolean>() }
+        /** The animated request of the playing picture has drawn its first frame. */
+        var ready by remember { mutableStateOf(false) }
+        val current = pager.currentPage.coerceIn(0, urls.lastIndex)
+        val playing: Int? = playingUrl?.let { u -> urls.indexOf(u).takeIf { it >= 0 } }
+        fun isAnimated(page: Int) = gifPages?.contains(page) ?: (motion[urls[page]] == PreviewMotion.ANIMATED)
         // One animated picture at a time: swiping away stops it.
-        LaunchedEffect(current) { if (playing != null && playing != current) playing = null }
+        LaunchedEffect(current) {
+            if (playingUrl != null && playingUrl != urls[current]) {
+                playingUrl = null
+                ready = false
+            }
+        }
+        val currentAnimated = isAnimated(current)
+        LaunchedEffect(autoPlay, current, currentAnimated) {
+            if (autoPlay && currentAnimated && playingUrl == null && stopped[urls[current]] != true) {
+                playingUrl = urls[current]
+                ready = false
+            }
+        }
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), key = { urls[it] }) { page ->
+            val animated = isAnimated(page)
             PreviewImage(
                 url = urls[page],
+                page = page,
                 playing = playing == page,
                 description = "Preview ${page + 1} of ${urls.size}",
-                onGif = { gifs[page] = it },
+                onMotion = { motion[urls[page]] = it },
+                onPlaying = { ready = true },
+                modifier = if (animated) {
+                    Modifier
+                        .clickable(role = Role.Button, onClickLabel = if (playing == page) "Stop the animation" else "Play the animation") {
+                            val u = urls[page]
+                            if (playingUrl == u) {
+                                playingUrl = null
+                                stopped[u] = true
+                            } else {
+                                playingUrl = u
+                                stopped.remove(u)
+                            }
+                            ready = false
+                        }
+                        .semantics {
+                            stateDescription = when {
+                                playing != page -> "Animated, stopped"
+                                ready -> "Playing"
+                                else -> "Loading the animation"
+                            }
+                        }
+                } else {
+                    Modifier
+                },
             )
         }
-        val isGif = gifPages?.contains(current) ?: (gifs[current] == true)
-        if (isGif) {
-            PlayButton(
-                playing = playing == current,
-                onClick = { playing = if (playing == current) null else current },
+        if (currentAnimated) {
+            // Shows the state; the whole picture is the button (this pill is only a label).
+            PlayLabel(
+                state = when {
+                    playing != current -> PlayState.STOPPED
+                    ready -> PlayState.PLAYING
+                    else -> PlayState.LOADING
+                },
                 modifier = Modifier.align(Alignment.BottomStart),
             )
         }
@@ -109,60 +184,106 @@ fun PreviewPager(urls: List<String>, modifier: Modifier = Modifier, gifPages: Se
 }
 
 @Composable
-private fun PreviewImage(url: String, playing: Boolean, description: String, onGif: (Boolean) -> Unit) {
+private fun PreviewImage(
+    url: String,
+    page: Int,
+    playing: Boolean,
+    description: String,
+    onMotion: (PreviewMotion) -> Unit,
+    onPlaying: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val widthPx = with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.roundToPx() }
     val src = remember(url, widthPx) { Thumbnails.resized(url, Thumbnails.detailSize(widthPx)) }
     val scope = rememberCoroutineScope()
     var failed by remember(src) { mutableStateOf(false) }
-    val request = remember(src, playing) {
-        val b = ImageRequest.Builder(context).data(src)
-        if (playing) {
-            // Same URL (from the disk cache), decoded as an animation; not kept in the memory cache.
-            b.decoderFactory(AnimatedImageDecoder.Factory())
-            b.memoryCachePolicy(CachePolicy.DISABLED)
-        }
-        b.build()
-    }
-    Box(Modifier.fillMaxSize()) {
+    val still = remember(src) { ImageRequest.Builder(context).data(src).build() }
+    Box(modifier.fillMaxSize().testTag(PREVIEW_IMAGE_TAG)) {
+        // The still picture stays underneath, so starting the animation never flashes empty.
         AsyncImage(
-            model = request,
+            model = still,
             contentDescription = description,
             placeholder = ColorPainter(WeColors.surface2),
             error = ColorPainter(WeColors.surface2),
             contentScale = ContentScale.Fit,
             onSuccess = {
                 failed = false
-                if (!playing) scope.launch { onGif(isGifInCache(context, src)) }
+                // UNKNOWN (no cached file to read) never overrides an answer already known.
+                scope.launch { motionInCache(context, src, page).takeIf { it != PreviewMotion.UNKNOWN }?.let(onMotion) }
             },
             onError = { failed = true },
             modifier = Modifier.fillMaxSize(),
         )
+        if (playing) {
+            val animated = remember(src) {
+                ImageRequest.Builder(context)
+                    .data(src) // same bytes as the still, from the disk cache
+                    .decoderFactory(AnimatedImageDecoder.Factory())
+                    // Not the still's memory entry (that is a single bitmap), and not kept: an
+                    // animation holds several MB of frames.
+                    .memoryCacheKey("$src#animated")
+                    .memoryCachePolicy(CachePolicy.DISABLED)
+                    .build()
+            }
+            AsyncImage(
+                model = animated,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                onSuccess = { s ->
+                    onPlaying()
+                    val d = (s.result.image as? DrawableImage)?.drawable
+                    scope.launch {
+                        // The painter starts the drawable once it is on screen; check a moment later.
+                        delay(700)
+                        val inner = (d as? coil3.size.ScaleDrawable)?.child ?: d
+                        AppLog.i(
+                            "Preview animation: page ${page + 1}, ${d?.javaClass?.simpleName ?: "no drawable"}" +
+                                (inner?.takeIf { it !== d }?.let { " (${it.javaClass.simpleName})" } ?: "") +
+                                ", animatable ${d is Animatable}, running ${(d as? Animatable)?.isRunning}",
+                        )
+                    }
+                },
+                onError = { e -> AppLog.i("Preview animation failed: ${e.result.throwable.javaClass.simpleName}") },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         if (failed) {
             Icon(WeIcons.image, contentDescription = null, tint = WeColors.control, modifier = Modifier.align(Alignment.Center).size(32.dp))
         }
     }
 }
 
-/** Whether Coil's disk cache holds a GIF for [key] (its first bytes say "GIF8"). */
-private suspend fun isGifInCache(context: Context, key: String): Boolean = withContext(Dispatchers.IO) {
+/**
+ * Reads the cached file behind [key] (Coil's disk cache) and decides from its bytes whether it
+ * is an animation. A GIF counts only with two or more frames. Logged once per page, with the
+ * real type and frame count, so Copy log shows why a Play control did or did not appear.
+ */
+private suspend fun motionInCache(context: Context, key: String, page: Int): PreviewMotion = withContext(Dispatchers.IO) {
     try {
-        val cache = SingletonImageLoader.get(context).diskCache ?: return@withContext false
+        val cache = SingletonImageLoader.get(context).diskCache ?: return@withContext PreviewMotion.UNKNOWN
         cache.openSnapshot(key)?.use { snap ->
-            cache.fileSystem.source(snap.data).buffer().use { s -> s.request(4) && s.readUtf8(4) == "GIF8" }
-        } ?: false
+            val bytes = cache.fileSystem.source(snap.data).buffer().use { it.readByteArray() }
+            val head = bytes.copyOf(minOf(bytes.size, ImageKind.HEADER_BYTES))
+            val frames = if (bytes.size >= 6 && bytes[0] == 'G'.code.toByte()) ImageKind.gifFrames(bytes, max = 10_000) else null
+            val kind = ImageKind.sniff(head, frames)
+            AppLog.i("Preview ${page + 1}: ${kind.name.lowercase().replace('_', ' ')}" + (frames?.let { ", $it frames" } ?: "") + ", ${bytes.size / 1024} KB")
+            if (kind.animated) PreviewMotion.ANIMATED else PreviewMotion.STILL
+        } ?: PreviewMotion.UNKNOWN
     } catch (e: Exception) {
-        false
+        PreviewMotion.UNKNOWN
     }
 }
 
+private enum class PlayState { STOPPED, LOADING, PLAYING }
+
+/** "Play" / "Loading" / "Stop" over the picture's corner; the picture itself takes the tap. */
 @Composable
-private fun PlayButton(playing: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun PlayLabel(state: PlayState, modifier: Modifier = Modifier) {
     Box(
         modifier
             .height(WeSpacing.target)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = if (playing) "Stop the animation" else "Play the animation" }
+            .clearAndSetSemantics { }
             .testTag(PREVIEW_PLAY_TAG)
             .padding(start = 8.dp, end = 8.dp),
         contentAlignment = Alignment.Center,
@@ -170,13 +291,23 @@ private fun PlayButton(playing: Boolean, onClick: () -> Unit, modifier: Modifier
         Row(
             Modifier
                 .background(WeColors.scrim, WeShapes.control)
-                .padding(start = 6.dp, end = 10.dp, top = 4.dp, bottom = 4.dp)
-                .clearAndSetSemantics { },
+                .padding(start = 6.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Icon(if (playing) WeIcons.pause else WeIcons.play, contentDescription = null, tint = WeColors.text, modifier = Modifier.size(18.dp))
-            Text(if (playing) "Stop" else "Play", style = WeType.label, color = WeColors.text)
+            when (state) {
+                PlayState.LOADING -> CircularProgressIndicator(color = WeColors.text, strokeWidth = 2.dp, modifier = Modifier.padding(1.dp).size(16.dp))
+                PlayState.PLAYING -> Icon(WeIcons.pause, contentDescription = null, tint = WeColors.text, modifier = Modifier.size(18.dp))
+                PlayState.STOPPED -> Icon(WeIcons.play, contentDescription = null, tint = WeColors.text, modifier = Modifier.size(18.dp))
+            }
+            Text(
+                when (state) {
+                    PlayState.STOPPED -> "Play"
+                    PlayState.LOADING -> "Loading"
+                    PlayState.PLAYING -> "Stop"
+                },
+                style = WeType.label, color = WeColors.text,
+            )
         }
     }
 }

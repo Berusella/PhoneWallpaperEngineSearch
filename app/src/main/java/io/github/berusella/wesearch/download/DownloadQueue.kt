@@ -75,8 +75,11 @@ interface DownloadEnv {
     fun mediaScan(files: List<File>) {}
 }
 
-/** Queue numbers for the notification: "Downloading 2 of 5". */
-data class QueueSummary(val running: Job?, val position: Int, val total: Int, val working: Boolean, val paused: Boolean)
+/**
+ * Queue numbers for the notification: "Downloading 2 of 5". [waiting]: jobs are queued but wait
+ * for the network or for Steam to answer again.
+ */
+data class QueueSummary(val running: Job?, val position: Int, val total: Int, val working: Boolean, val paused: Boolean, val waiting: Boolean = false)
 
 /**
  * The download dispatcher (plan section 1, "Download flow"; we-browser downloads.py `Manager`).
@@ -93,6 +96,11 @@ data class QueueSummary(val running: Job?, val position: Int, val total: Int, va
  *   details, the incomplete marker, the download with progress and cancel, verification, the
  *   complete marker, a media scan. A dropped connection is retried once on a new session.
  * - needs_login pauses the queue; [resume] (after a sign-in) queues those jobs again.
+ * - Offline (stage 6): while the phone has no network ([setNetwork]) or Steam could not be
+ *   reached ([onSteamReachable] clears that), nothing starts; queued jobs simply wait. A job
+ *   that can't get a session for those reasons, or is running when the network goes away, is
+ *   stopped and put back at the front of the queue with its attempt not counted, and resumes
+ *   by itself when the connection returns (files kept; the downloader continues where it was).
  */
 class DownloadQueue(
     private val scope: CoroutineScope,
@@ -118,7 +126,7 @@ class DownloadQueue(
         @Volatile var stop: Stop? = null
     }
 
-    private enum class Stop { USER, SIGNED_OUT, SUSPEND }
+    private enum class Stop { USER, SIGNED_OUT, SUSPEND, OFFLINE }
 
     private class Dropped : Exception("connection lost")
 
@@ -134,6 +142,12 @@ class DownloadQueue(
     private var lastSave = 0L
     private var finishedInBatch = 0
     private val saves = Channel<Unit>(Channel.CONFLATED)
+
+    /** The phone has a network (set by the app's ConnectivityManager callback). */
+    @Volatile private var network = true
+
+    /** A job could not reach Steam although the phone had a network; set back when the link is up. */
+    @Volatile private var steamUnreachable = false
 
     private val _summary = MutableStateFlow(QueueSummary(null, 0, 0, working = false, paused = false))
     val summary: StateFlow<QueueSummary> = _summary.asStateFlow()
@@ -152,6 +166,43 @@ class DownloadQueue(
 
     /** True while a job runs (the Steam connection keeps reconnecting meanwhile). */
     val isRunning: Boolean get() = synchronized(lock) { runs.isNotEmpty() }
+
+    /** A job runs, or jobs wait only for the connection: the Steam connection keeps trying meanwhile. */
+    val hasPendingWork: Boolean
+        get() = synchronized(lock) { runs.isNotEmpty() || (opened && !_state.value.paused && _state.value.jobs.any { it.state == JobState.QUEUED }) }
+
+    /** Nothing new starts while this is false. */
+    private val canStart: Boolean get() = network && !steamUnreachable
+
+    /**
+     * The phone's network came or went. Going away stops a running job and puts it back at the
+     * front (it waits); coming back starts the queue again.
+     */
+    fun setNetwork(available: Boolean) {
+        if (network == available) return
+        network = available
+        if (available) {
+            // A new network: Steam gets another chance at once.
+            steamUnreachable = false
+            log("Download queue: network available")
+            kick()
+        } else {
+            val stopping = synchronized(lock) {
+                publishSummary()
+                runs.toMap()
+            }
+            log("Download queue: no network" + if (stopping.isNotEmpty()) "; the running download waits for it" else "")
+            stopping.forEach { (id, run) -> stopRun(id, run, Stop.OFFLINE) }
+        }
+    }
+
+    /** The Steam connection is up again: jobs that waited for Steam may start. */
+    fun onSteamReachable() {
+        if (!steamUnreachable) return
+        steamUnreachable = false
+        log("Download queue: Steam is reachable again")
+        kick()
+    }
 
     /** Reads jobs.json; jobs left running by a killed process go back to the front. Call once, off the main thread. */
     fun load() {
@@ -301,7 +352,7 @@ class DownloadQueue(
 
     private fun kick() {
         synchronized(lock) {
-            if (!opened || !loaded) {
+            if (!opened || !loaded || !canStart) {
                 syncRunning()
                 publishSummary()
                 return
@@ -345,8 +396,9 @@ class DownloadQueue(
         val running = q.jobs.filter { it.state == JobState.RUNNING }.minByOrNull { it.startedAt ?: 0 }
         val active = q.jobs.count { it.state.active }
         if (active == 0) finishedInBatch = 0
-        val working = runs.isNotEmpty() || (opened && !q.paused && q.jobs.any { it.state == JobState.QUEUED })
-        _summary.value = QueueSummary(running, finishedInBatch + 1, finishedInBatch + active, working, q.paused)
+        val queued = opened && !q.paused && q.jobs.any { it.state == JobState.QUEUED }
+        val working = runs.isNotEmpty() || queued
+        _summary.value = QueueSummary(running, finishedInBatch + 1, finishedInBatch + active, working, q.paused, waiting = queued && runs.isEmpty() && !canStart)
     }
 
     private suspend fun runJob(id: Long, run: Run) {
@@ -365,6 +417,7 @@ class DownloadQueue(
         Stop.USER -> Outcome(JobState.CANCELLED, "cancelled", Reasons.CANCELLED)
         Stop.SIGNED_OUT -> Outcome(JobState.NEEDS_LOGIN, "signed_out", Reasons.SIGNED_OUT)
         Stop.SUSPEND -> Outcome(JobState.QUEUED, "suspended", Reasons.SUSPENDED)
+        Stop.OFFLINE -> waitOutcome()
         null -> null
     }
 
@@ -375,7 +428,8 @@ class DownloadQueue(
             runs.remove(id)
             setState(
                 if (o.state == JobState.QUEUED) {
-                    DownloadJobs.requeueFront(_state.value, id, o.message ?: Reasons.SUSPENDED)
+                    // Waiting for the connection is not an attempt: the count goes back.
+                    DownloadJobs.requeueFront(_state.value, id, o.message ?: Reasons.SUSPENDED, refundAttempt = o.code == WAIT_CODE)
                 } else {
                     DownloadJobs.finish(_state.value, id, o, clock())
                 },
@@ -383,7 +437,11 @@ class DownloadQueue(
             if (o.state != JobState.QUEUED) finishedInBatch++
             job = _state.value.job(id)
         }
-        log("Download $id finished: ${o.state.name.lowercase()}" + (o.code?.let { " ($it)" } ?: "") + (o.message?.let { ": $it" } ?: ""))
+        if (o.code == WAIT_CODE) {
+            log("Download $id waits for the connection (queued again at the front)")
+        } else {
+            log("Download $id finished: ${o.state.name.lowercase()}" + (o.code?.let { " ($it)" } ?: "") + (o.message?.let { ": $it" } ?: ""))
+        }
         if (o.state == JobState.NEEDS_LOGIN) log("Download queue paused until you sign in")
         save()
         job?.let(onFinished)
@@ -422,9 +480,12 @@ class DownloadQueue(
         var tries = 0
         while (true) {
             tries++
+            // No network: don't spend the attempt on connects that can't work.
+            if (!network) return waitOutcome()
             try {
                 return onSession(id, run, dir, job)
             } catch (e: Dropped) {
+                if (!network) return waitOutcome()
                 if (tries >= 2) return Outcome(JobState.FAILED, "dropped", Reasons.DROPPED)
                 jobLog(id, "The connection to Steam was lost; trying once more on a new connection")
                 log("Download $id: connection lost; retrying once on a new connection")
@@ -432,10 +493,15 @@ class DownloadQueue(
                 val rejected = e.message?.contains("rejected", ignoreCase = true) == true
                 return Outcome(JobState.NEEDS_LOGIN, if (rejected) "token_rejected" else "no_login", e.message?.takeIf { rejected } ?: Reasons.NO_LOGIN)
             } catch (e: SteamOfflineException) {
-                return Outcome(JobState.FAILED, "offline", Reasons.offline(SteamConnection.describe(e.cause ?: e)))
+                // Steam can't be reached: wait for the link (or a network change) instead of failing.
+                if (network) steamUnreachable = true
+                log("Download $id: ${Reasons.offline(SteamConnection.describe(e.cause ?: e))}")
+                return waitOutcome()
             }
         }
     }
+
+    private fun waitOutcome() = Outcome(JobState.QUEUED, WAIT_CODE, Reasons.WAITING)
 
     private fun checkSpace(base: File, dir: File, fileSize: Long?): Outcome? {
         val existing = if (dir.isDirectory) Library.inspect(dir).size else 0L
@@ -555,6 +621,11 @@ class DownloadQueue(
     }
 
     // ---- persistence ---------------------------------------------------------------------
+
+    companion object {
+        /** Outcome code of a run put back to wait for the connection. */
+        const val WAIT_CODE = "waiting"
+    }
 
     private fun save() {
         lastSave = clock()

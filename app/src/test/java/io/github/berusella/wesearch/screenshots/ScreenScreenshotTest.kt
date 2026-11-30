@@ -34,8 +34,6 @@ import io.github.berusella.wesearch.ui.browse.LAYOUT_BUTTON_TAG
 import io.github.berusella.wesearch.ui.filters.FilterSheetActions
 import io.github.berusella.wesearch.ui.filters.FilterSheetHost
 import io.github.berusella.wesearch.ui.filters.FilterSheetUiState
-import io.github.berusella.wesearch.ui.settings.ScreenActions
-import io.github.berusella.wesearch.ui.settings.SettingsScreen
 import io.github.berusella.wesearch.ui.theme.WeColors
 import io.github.berusella.wesearch.ui.theme.WeTheme
 import org.junit.Rule
@@ -234,38 +232,7 @@ class ScreenScreenshotTest {
 
     // ---- shell, detail, settings -------------------------------------------------------
 
-    private val noActions = ScreenActions(
-        signIn = { _, _, _ -> }, submitCode = {}, cancelSignIn = {}, useCodeInstead = {}, retrySavedLogin = {},
-        signOut = {}, openSteamApp = {}, openStorageSettings = {}, copyLog = {}, clearLog = {},
-    )
-
-    private val logLines = listOf(
-        "12:00:01.204 WE Search 0.4.1 (1, release) on Android 11 (API 30), Example Phone, ABIs arm64-v8a",
-        "12:00:01.388 crypto: BC = org.bouncycastle.jce.provider.BouncyCastleProvider 1.83",
-        "12:00:02.913 Logon result (anonymous): OK",
-        "12:00:03.702 Query popular 7d, 3 inc, 0 exc, page 1: 30 items of 1733393, more, 789 ms",
-        "12:00:09.411 Query popular 7d, 3 inc, 0 exc, next page: 30 items of 1733393, more, 702 ms",
-    )
-
-    @Test
-    @Config(qualifiers = W411)
-    fun settingsSignedOut411() = capture("22_settings_signed_out_411") {
-        SettingsScreen(
-            version = "0.4.1", conn = ConnState.Anonymous, session = SessionState.SignedOut(),
-            logLines = logLines, lastError = null, signingIn = false, storageGranted = false,
-            workshopRoot = "/storage/emulated/0/Download/WE-Workshop", actions = noActions, onBack = {},
-        )
-    }
-
-    @Test
-    @Config(qualifiers = W360)
-    fun settingsSignedIn360() = capture("23_settings_signed_in_360") {
-        SettingsScreen(
-            version = "0.4.1", conn = ConnState.SignedIn(12), session = SessionState.SignedIn(12),
-            logLines = logLines + "12:01:10.020 Persona name self-test: OK 10/10", lastError = null, signingIn = false,
-            storageGranted = true, workshopRoot = "/storage/emulated/0/Download/WE-Workshop", actions = noActions, onBack = {},
-        )
-    }
+    // Settings moved to Stage6ScreenshotTest (80-83).
 
     companion object {
         private const val SHOT = "shot"

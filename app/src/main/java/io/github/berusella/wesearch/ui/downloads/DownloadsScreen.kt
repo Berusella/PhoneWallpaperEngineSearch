@@ -88,6 +88,10 @@ data class DownloadsUi(
     val library: LibraryState,
     val storageGranted: Boolean,
     val folder: String,
+    /** Queued jobs wait for the network or for Steam (stage 6 offline rules). */
+    val waiting: Boolean = false,
+    /** False while the app-wide "Sign in again" banner shows; one sign-in banner is enough. */
+    val pausedBanner: Boolean = true,
 )
 
 class DownloadsActions(
@@ -136,7 +140,7 @@ fun DownloadsScreen(
         TopBar("Downloads", action = { BarIcon(WeIcons.settings, "Settings", actions.onSettings) })
         SectionTabs(section, onSection, queueCount = queue.size, doneCount = ui.library.items.size)
         LazyColumn(Modifier.fillMaxSize()) {
-            if (ui.paused) item(key = "paused") { PausedBanner(actions.onSignIn) }
+            if (ui.paused && ui.pausedBanner) item(key = "paused") { PausedBanner(actions.onSignIn) }
             if (!ui.storageGranted) item(key = "storage") { StorageBanner(actions.onAllowStorage) }
             when (section) {
                 DownloadsSection.QUEUE -> {
@@ -159,7 +163,7 @@ fun DownloadsScreen(
                         }
                     }
                     items(queue, key = { "job-${it.id}" }) { j ->
-                        QueueRow(j, ui.paused, expanded = j.id in expanded, onToggleLog = {
+                        QueueRow(j, ui.paused, ui.waiting, expanded = j.id in expanded, onToggleLog = {
                             expanded = if (j.id in expanded) expanded - j.id else expanded + j.id
                         }, actions = actions)
                     }
@@ -348,7 +352,7 @@ private fun JobThumb(url: String?) {
 }
 
 @Composable
-private fun QueueRow(j: Job, paused: Boolean, expanded: Boolean, onToggleLog: () -> Unit, actions: DownloadsActions) {
+private fun QueueRow(j: Job, paused: Boolean, waiting: Boolean, expanded: Boolean, onToggleLog: () -> Unit, actions: DownloadsActions) {
     val kind = when (j.state) {
         JobState.QUEUED, JobState.RUNNING -> DownloadRowModel.StateKind.ACTIVE
         JobState.DONE -> DownloadRowModel.StateKind.DONE
@@ -357,6 +361,7 @@ private fun QueueRow(j: Job, paused: Boolean, expanded: Boolean, onToggleLog: ()
     }
     val word = when {
         j.state == JobState.QUEUED && paused -> "Queued · paused"
+        j.state == JobState.QUEUED && waiting -> "Queued · waiting for a connection"
         else -> DownloadJobs.phaseText(j)
     }
     val meta = buildList {

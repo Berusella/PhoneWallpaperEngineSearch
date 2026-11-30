@@ -142,9 +142,8 @@ fun BrowseScreen(
     var searchFocused by remember { mutableStateOf(false) }
     val focusedNow by rememberUpdatedState(searchFocused)
     val items = results.items
-    val showBanner = items.isNotEmpty() && link is LinkState.Offline
-    var bannerPx by remember { mutableIntStateOf(0) }
-    val top: Dp = BAR_HEIGHT + if (showBanner) with(density) { bannerPx.toDp() } else 0.dp
+    // The offline banner is app-wide since stage 6 (AppShell), above this screen.
+    val top: Dp = BAR_HEIGHT
     val barPx = with(density) { BAR_HEIGHT.toPx() }
 
     // Where the bar must stay: near the top (within its own height) or a list too short to scroll.
@@ -200,8 +199,6 @@ fun BrowseScreen(
                 .graphicsLayer { translationY = -shift * size.height },
         ) {
             BrowseBar(filter, search, layout, actions, onSearchFocus = { searchFocused = it })
-            // Stays on screen (the count line scrolls away): the grid is the saved one.
-            if (showBanner) OfflineBanner(actions.onRetry, Modifier.onSizeChanged { bannerPx = it.height })
         }
     }
 }
@@ -427,7 +424,7 @@ private fun StateBox(title: String, text: String, content: @Composable () -> Uni
 @Composable
 private fun FirstLoadError(error: String, link: LinkState, onRetry: () -> Unit) {
     if (link is LinkState.Offline) {
-        StateBox("Can't reach Steam", "Check the internet connection. The app tries again by itself (${link.reason}).") {
+        StateBox("No saved results for this search", "Results appear when the phone is online again. The app retries by itself (${link.reason}).") {
             WeButton("Retry", onClick = onRetry, kind = WeButtonKind.PRIMARY)
         }
     } else {
@@ -467,23 +464,5 @@ private fun EmptyResults(filter: FilterState, actions: BrowseActions) {
             WeButton("Reset to defaults", onClick = actions.onDefaults, kind = WeButtonKind.FILLED)
         }
         WeButton("Filters", onClick = actions.onOpenFilters, kind = WeButtonKind.QUIET)
-    }
-}
-
-/** Full-width warn-tint banner (DESIGN.md): offline, the grid shows saved results. */
-@Composable
-private fun OfflineBanner(onRetry: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .background(WeColors.bg)
-            .background(WeColors.warnTint)
-            .padding(start = WeSpacing.row),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(WeIcons.cloudOff, contentDescription = null, tint = WeColors.warn, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(WeSpacing.gutter))
-        Text("Offline. Showing saved results.", style = WeType.body, color = WeColors.text, modifier = Modifier.weight(1f))
-        WeButton("Retry", onClick = onRetry, kind = WeButtonKind.TEXT)
     }
 }

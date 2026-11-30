@@ -12,8 +12,8 @@ plugins {
 val keystoreFile: String? = System.getenv("ANDROID_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
 // Every CI run gets a higher versionCode (the workflow run number), so each APK installs as an
 // update of the last. Runs on other branches use up numbers too, so versionName shows the same
-// number instead of counting builds: 0.7.<run> is the APK from run <run> (0.4: Browse, 0.5: filters,
-// 0.6: detail screen and favorites, 0.7: download queue and library).
+// number instead of counting builds: 0.8.<run> is the APK from run <run> (0.4: Browse, 0.5: filters,
+// 0.6: detail screen and favorites, 0.7: download queue and library, 0.8: settings, offline, R8).
 val ciVersionCode: Int = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
 
 android {
@@ -27,7 +27,7 @@ android {
         minSdk = 30
         targetSdk = 36
         versionCode = ciVersionCode
-        versionName = "0.7.$ciVersionCode"
+        versionName = "0.8.$ciVersionCode"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -53,13 +53,26 @@ android {
         }
         release {
             ndk { abiFilters += "arm64-v8a" }
-            // No R8 for the prototype. The real app needs keep rules for JavaSteam (reflection
-            // on DepotDownloader.SupportedWorkshopFileTypes, UnifiedService subclasses created
-            // by reflection, protobuf-generated classes) and BouncyCastle's provider classes.
-            isMinifyEnabled = false
+            // R8 since stage 6. The keep rules (proguard-rules.pro) cover what is reached by
+            // reflection, JNI, ServiceLoader or protobuf descriptors: JavaSteam, protobuf,
+            // BouncyCastle, zstd-jni, xz, ktor's engine, kotlinx.serialization.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (keystoreFile != null) signingConfig = signingConfigs.getByName("release")
         }
+        // The release build's R8 setup, debug-signed and with the emulator's ABI: the
+        // instrumented smoke tests run against minified code (testBuildType below).
+        create("qa") {
+            initWith(getByName("release"))
+            ndk { abiFilters += "x86_64" }
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            // What the instrumented tests call besides the app (see the file).
+            proguardFiles("proguard-qa.pro")
+        }
     }
+    testBuildType = "qa"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

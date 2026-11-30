@@ -26,8 +26,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.berusella.wesearch.AppGraph
-import io.github.berusella.wesearch.download.StorageAccess
-import io.github.berusella.wesearch.download.WorkshopPaths
 import io.github.berusella.wesearch.log.AppLog
 import io.github.berusella.wesearch.ui.browse.BAR_HEIGHT
 import io.github.berusella.wesearch.ui.browse.BrowseActions
@@ -68,6 +66,22 @@ import io.github.berusella.wesearch.ui.favorites.FavoritesScreen
 import io.github.berusella.wesearch.ui.theme.WeSpacing
 import io.github.berusella.wesearch.ui.settings.ScreenActions
 import io.github.berusella.wesearch.ui.settings.SettingsScreen
+import io.github.berusella.wesearch.ui.settings.SettingsActions
+import io.github.berusella.wesearch.ui.settings.SettingsUi
+import io.github.berusella.wesearch.ui.signin.SignInActions
+import io.github.berusella.wesearch.ui.signin.SignInForm
+import io.github.berusella.wesearch.ui.signin.SignInScreen
+import io.github.berusella.wesearch.ui.components.AppBanner
+import io.github.berusella.wesearch.ui.images.Thumbnails
+import io.github.berusella.wesearch.logic.BannerTab
+import io.github.berusella.wesearch.logic.Banners
+import io.github.berusella.wesearch.logic.DownloadFolder
+import io.github.berusella.wesearch.logic.GlobalBanner
+import io.github.berusella.wesearch.logic.Reach
+import io.github.berusella.wesearch.ui.detail.DetailStatus
+import io.github.berusella.wesearch.steam.ConnState
+import io.github.berusella.wesearch.steam.SessionState
+import androidx.compose.ui.platform.LocalContext
 import weworkshop.steam.WorkshopItem
 
 /** What the activity does for the screens: links, the clipboard, system settings, files. */
@@ -88,6 +102,9 @@ sealed interface Screen {
     /** [base]: what the list or the favorite snapshot already knows, shown at once. */
     data class Detail(val id: Long, val base: WorkshopItem?) : Screen
     data object Settings : Screen
+
+    /** Sign in to Steam (from Settings, Downloads, a Download button or the "Sign in again" banner). */
+    data object SignIn : Screen
 }
 
 /**
@@ -116,11 +133,13 @@ fun AppRoot(
     val toast = remember { ToastState() }
     val deleteScope = rememberCoroutineScope()
     val favs by graph.favorites.list.collectAsStateWithLifecycle()
+    val banner by graph.banner.collectAsStateWithLifecycle()
     val favIds = remember(favs) { favs.mapTo(HashSet()) { it.itemId } }
 
     fun keyOf(i: Int, s: Screen): String = when (s) {
         is Screen.Detail -> "detail-$i-${s.id}"
         Screen.Settings -> "settings"
+        Screen.SignIn -> "signin"
     }
 
     fun pop() {
@@ -152,8 +171,7 @@ fun AppRoot(
     }
 
     fun openSignIn() {
-        stack.add(Screen.Settings)
-        toast.show("Sign in under Account to download. Browsing works without an account.")
+        if (stack.lastOrNull() != Screen.SignIn) stack.add(Screen.SignIn)
     }
 
     fun filterByTag(name: String) {
@@ -185,6 +203,13 @@ fun AppRoot(
         while (stack.isNotEmpty()) pop()
         dlSection = section
         tab = Tab.DOWNLOADS
+    }
+
+    val openRequest by graph.openItemRequest.collectAsStateWithLifecycle()
+    LaunchedEffect(openRequest) {
+        val id = openRequest ?: return@LaunchedEffect
+        graph.openItemRequest.value = null
+        openItem(id, null)
     }
 
     BackHandler(enabled = stack.isNotEmpty() || tab != Tab.BROWSE) {
@@ -220,9 +245,24 @@ fun AppRoot(
                 }
             }
             Screen.Settings -> holder.SaveableStateProvider("settings") {
-                SettingsRoute(graph, settingsActions, storageGranted, onBack = { pop() })
+                SettingsRoute(graph, settingsActions, storageGranted, onBack = { pop() }, onSignIn = { openSignIn() }, toast = toast)
             }
-            null -> AppShell(tab, onTab = { tab = it }, downloadsBadge = activeJobs) {
+            Screen.SignIn -> holder.SaveableStateProvider("signin") {
+                SignInRoute(graph, settingsActions, onBack = { pop() })
+            }
+            null -> {
+                val b = banner
+                val bannerSlot: (@Composable () -> Unit)? = if (b == null) null else @Composable {
+                    AppBanner(b, tabOf(tab), onAction = {
+                        if (b == GlobalBanner.SIGN_IN_AGAIN) {
+                            openSignIn()
+                        } else {
+                            graph.retryNow()
+                            browse.retry()
+                        }
+                    })
+                }
+                AppShell(tab, onTab = { tab = it }, downloadsBadge = activeJobs, banner = bannerSlot) {
                 holder.SaveableStateProvider(tab.name) {
                     when (tab) {
                         Tab.BROWSE -> BrowseRoute(
@@ -235,16 +275,16 @@ fun AppRoot(
                             FavoritesActions(
                                 onOpen = { openItem(it.id, it) },
                                 onRemove = { removeFavorite(it.id) },
-                                onLayout = browse::setLayout,
+                                onLayout = browse::setFavoritesLayout,
                                 onExport = platform.exportFavorites,
                                 onImport = platform.importFavorites,
                             ),
                         )
                         Tab.DOWNLOADS -> DownloadsRoute(
-                            graph, storageGranted, dlSection, onSection = { dlSection = it },
+                            graph, storageGranted, dlSection, onSection = { dlSection = it }, banner,
                             DownloadsActions(
                                 onSettings = { stack.add(Screen.Settings) },
-                                onSignIn = { stack.add(Screen.Settings) },
+                                onSignIn = { openSignIn() },
                                 onAllowStorage = platform.openStorageSettings,
                                 onAdd = { id -> showStart(graph.downloadButtons.enqueue(JobSnapshot(id))) },
                                 onCancel = { graph.queue.cancel(it) },
@@ -271,6 +311,7 @@ fun AppRoot(
                             ),
                         )
                     }
+                }
                 }
             }
         }
@@ -301,7 +342,12 @@ private fun DetailRoute(screen: Screen.Detail, graph: AppGraph, favorite: Boolea
     val ui by loader.state.collectAsStateWithLifecycle()
     val button by remember(screen.id) { graph.downloadButtons.button(screen.id) }.collectAsStateWithLifecycle(DlButton.Ready)
     val a = remember(screen, actions) { actions { attempt++ } }
-    DetailScreen(ui, favorite, button, a)
+    val net by graph.net.collectAsStateWithLifecycle()
+    val settings by graph.settings.state.collectAsStateWithLifecycle()
+    val offline = net.reach != Reach.ONLINE
+    // Back online with the details still missing: load them without a tap.
+    LaunchedEffect(offline) { if (!offline && ui.full == null && ui.status == DetailStatus.ERROR) attempt++ }
+    DetailScreen(ui, favorite, button, a, offline = offline, animatePreviews = settings.animatePreviews)
 }
 
 @Composable
@@ -316,7 +362,7 @@ private fun FavoritesRoute(
     val settings by browse.settings.collectAsStateWithLifecycle()
     val message by graph.favorites.message.collectAsStateWithLifecycle()
     val items = remember(favs) { favs.map { Favorites.toItem(it) } }
-    FavoritesScreen(items, settings.browseLayout, message, actions, gridState, isDownloaded = { it in downloaded })
+    FavoritesScreen(items, settings.favLayout, message, actions, gridState, isDownloaded = { it in downloaded })
 }
 
 @Composable
@@ -325,15 +371,20 @@ private fun DownloadsRoute(
     storageGranted: Boolean,
     section: DownloadsSection,
     onSection: (DownloadsSection) -> Unit,
+    banner: GlobalBanner?,
     actions: DownloadsActions,
 ) {
     val q by graph.queue.state.collectAsStateWithLifecycle()
+    val summary by graph.queue.summary.collectAsStateWithLifecycle()
     val lib by graph.library.state.collectAsStateWithLifecycle()
     val root by graph.downloadRoot.collectAsStateWithLifecycle()
     // Each visit reads the folder again (other apps and the web tool change it too).
     LaunchedEffect(Unit) { graph.library.rescanSoon() }
     DownloadsScreen(
-        DownloadsUi(jobs = q.jobs, paused = q.paused, library = lib, storageGranted = storageGranted, folder = root.path),
+        DownloadsUi(
+            jobs = q.jobs, paused = q.paused, library = lib, storageGranted = storageGranted, folder = root.path,
+            waiting = summary.waiting, pausedBanner = Banners.downloadsPaused(q.paused, banner),
+        ),
         section, onSection, actions,
     )
 }
@@ -457,23 +508,113 @@ private fun BrowseRoute(
 }
 
 @Composable
-private fun SettingsRoute(graph: AppGraph, actions: ScreenActions, storageGranted: Boolean, onBack: () -> Unit) {
+private fun SettingsRoute(
+    graph: AppGraph,
+    actions: ScreenActions,
+    storageGranted: Boolean,
+    onBack: () -> Unit,
+    onSignIn: () -> Unit,
+    toast: ToastState,
+) {
     val conn by graph.connection.state.collectAsStateWithLifecycle()
     val session by graph.connection.account.collectAsStateWithLifecycle()
     val lines by AppLog.lines.collectAsStateWithLifecycle()
     val lastError by graph.connection.lastError.collectAsStateWithLifecycle()
     val signingIn by graph.connection.signingIn.collectAsStateWithLifecycle()
-    val workshopRoot = remember { WorkshopPaths.rootDir(StorageAccess.downloadsDir()).path }
-    SettingsScreen(
-        version = io.github.berusella.wesearch.BuildConfig.VERSION_NAME,
+    val jobs by graph.queue.jobs.collectAsStateWithLifecycle()
+    val settings by graph.settings.state.collectAsStateWithLifecycle()
+    val root by graph.downloadRoot.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var cacheBytes by remember { mutableStateOf<Long?>(null) }
+    var cacheVersion by remember { mutableIntStateOf(0) }
+    LaunchedEffect(cacheVersion) { cacheBytes = Thumbnails.diskCacheSize(context) }
+    val ui = SettingsUi(
+        versionName = io.github.berusella.wesearch.BuildConfig.VERSION_NAME,
+        versionCode = io.github.berusella.wesearch.BuildConfig.VERSION_CODE,
         conn = conn,
         session = session,
+        signingIn = signingIn,
+        activeDownloads = DownloadJobs.activeCount(jobs),
+        storageGranted = storageGranted,
+        folder = root.path,
+        defaultFolder = graph.defaultDownloadRoot.path,
+        settings = settings,
+        imageCacheBytes = cacheBytes,
         logLines = lines,
         lastError = lastError,
-        signingIn = signingIn,
-        storageGranted = storageGranted,
-        workshopRoot = workshopRoot,
-        actions = actions,
-        onBack = onBack,
     )
+    val a = remember(actions) {
+        SettingsActions(
+            onBack = onBack,
+            openSignIn = onSignIn,
+            signOut = actions.signOut,
+            retrySavedLogin = actions.retrySavedLogin,
+            openStorageSettings = actions.openStorageSettings,
+            setFolder = { text ->
+                when (val r = graph.setDownloadFolder(text)) {
+                    is DownloadFolder.Result.Ok -> {
+                        toast.show("Download folder saved")
+                        null
+                    }
+                    is DownloadFolder.Result.Problem -> r.message
+                }
+            },
+            resetFolder = {
+                graph.resetDownloadFolder()
+                toast.show("Download folder reset to the default")
+            },
+            setImageCacheMb = { mb -> graph.settings.update { it.copy(imageCacheMb = mb) } },
+            clearImageCache = {
+                scope.launch {
+                    Thumbnails.clearCaches(context)
+                    cacheVersion++
+                    toast.show("Image cache cleared")
+                }
+            },
+            setAnimatePreviews = { on -> graph.settings.update { it.copy(animatePreviews = on) } },
+            copyLog = actions.copyLog,
+            clearLog = actions.clearLog,
+            openRepo = actions.openRepo,
+        )
+    }
+    SettingsScreen(ui, a)
+}
+
+/** The sign-in screen; it closes by itself once Steam accepted the sign-in. */
+@Composable
+private fun SignInRoute(graph: AppGraph, actions: ScreenActions, onBack: () -> Unit) {
+    val session by graph.connection.account.collectAsStateWithLifecycle()
+    val signingIn by graph.connection.signingIn.collectAsStateWithLifecycle()
+    val conn by graph.connection.state.collectAsStateWithLifecycle()
+    val form = remember { SignInForm() }
+    // Signed in during this visit: clear the password and go back to where the user came from.
+    var startedSignedIn by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(session is SessionState.SignedIn) {
+        val signedIn = session is SessionState.SignedIn
+        if (startedSignedIn == null) startedSignedIn = signedIn
+        if (signedIn) {
+            form.password = ""
+            if (startedSignedIn == false) onBack()
+        }
+    }
+    val a = remember(actions) {
+        SignInActions(
+            signIn = actions.signIn,
+            submitCode = actions.submitCode,
+            cancel = actions.cancelSignIn,
+            useCodeInstead = actions.useCodeInstead,
+            openSteamApp = actions.openSteamApp,
+            retrySavedLogin = actions.retrySavedLogin,
+            signOut = actions.signOut,
+            onBack = onBack,
+        )
+    }
+    SignInScreen(session, signingIn, a, form, expiredReason = (conn as? ConnState.NeedsLogin)?.reason)
+}
+
+private fun tabOf(t: Tab): BannerTab = when (t) {
+    Tab.BROWSE -> BannerTab.BROWSE
+    Tab.FAVORITES -> BannerTab.FAVORITES
+    Tab.DOWNLOADS -> BannerTab.DOWNLOADS
 }

@@ -109,6 +109,9 @@ object DetailText {
     data class Fact(val label: String, val value: String, val warn: Boolean = false)
 
     /** Type, Resolution, Size, Subscribers, Rating: the record line's tokens with labels, in its order. */
+    /** Scene and Video items get the "Still preview" line when their main preview doesn't move. */
+    fun saysStillPreview(type: String?): Boolean = type.equals("Scene", ignoreCase = true) || type.equals("Video", ignoreCase = true)
+
     fun facts(item: WorkshopItem): List<Fact> = RecordLine.tokens(item, RecordLine.Density.FACTS).map { t ->
         when (t.kind) {
             RecordLine.Kind.TYPE -> Fact("Type", item.type ?: t.text, t.warn)

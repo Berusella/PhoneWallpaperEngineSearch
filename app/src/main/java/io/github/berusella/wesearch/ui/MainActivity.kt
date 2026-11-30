@@ -58,7 +58,7 @@ class MainActivity : ComponentActivity() {
         viewModelFactory {
             initializer {
                 val graph = WeApp.graph(this@MainActivity)
-                BrowseViewModel(graph.catalog, graph.connection.link, graph.browseStores, log = AppLog::i)
+                BrowseViewModel(graph.catalog, graph.connection.link, graph.browseStores, log = AppLog::i, settingsRepo = graph.settings)
             }
         }
     }
@@ -87,6 +87,7 @@ class MainActivity : ComponentActivity() {
             openStorageSettings = ::openStorageSettings,
             copyLog = ::copyLog,
             clearLog = AppLog::clear,
+            openRepo = { view(io.github.berusella.wesearch.ui.settings.REPO_URL, "No app can open the link") },
         )
 
         val platform = PlatformActions(

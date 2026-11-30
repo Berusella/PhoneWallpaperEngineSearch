@@ -3,12 +3,20 @@ package io.github.berusella.wesearch
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Environment
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import `in`.dragonbra.javasteam.steam.steamclient.configuration.SteamConfiguration
 import io.github.berusella.wesearch.data.BrowseStores
 import io.github.berusella.wesearch.data.FavoritesStore
 import io.github.berusella.wesearch.data.JsonStore
+import io.github.berusella.wesearch.data.SettingsRepo
+import io.github.berusella.wesearch.logic.Banners
+import io.github.berusella.wesearch.logic.DownloadFolder
+import io.github.berusella.wesearch.logic.GlobalBanner
+import io.github.berusella.wesearch.logic.NetState
+import io.github.berusella.wesearch.logic.Reach
 import io.github.berusella.wesearch.download.DownloadQueue
 import io.github.berusella.wesearch.download.LibraryScanner
 import io.github.berusella.wesearch.download.QueueButtons
@@ -33,10 +41,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import weworkshop.steam.CryptoCheck
 import weworkshop.steam.ZstdCheck
@@ -81,11 +93,26 @@ class AppGraph(private val context: Context) {
     /** All files access; MainActivity updates it on every resume. */
     val storageGranted = MutableStateFlow(false)
 
+    /** filters.json, presets.json, settings.json. */
+    val browseStores = BrowseStores.inDir(context.filesDir, AppLog::i)
+
+    /** settings.json, shared by Browse, Favorites, Settings and Detail. */
+    val settings = SettingsRepo(browseStores.settings, scope, AppLog::i)
+
+    /** `Download/WE-Workshop` unless Settings chose another folder. */
+    val defaultDownloadRoot: File = WorkshopPaths.rootDir(StorageAccess.downloadsDir())
+
     /**
-     * `Download/WE-Workshop`. A flow so the emulator test can point the queue and the library at
-     * a folder inside the app's own storage (changing it in Settings is stage 6).
+     * Where new downloads go and what the Downloaded list reads. Set from settings.json at start
+     * (Settings validates before saving); a flow so the emulator test can point the queue and the
+     * library at a folder inside the app's own storage.
      */
-    val downloadRoot = MutableStateFlow<File>(WorkshopPaths.rootDir(StorageAccess.downloadsDir()))
+    val downloadRoot = MutableStateFlow(settings.state.value.downloadDir?.let { File(it) } ?: defaultDownloadRoot)
+
+    /** The phone's network and the Steam link, reduced to one offline state (see [NetState]). */
+    private val _net = MutableStateFlow(NetState())
+    val net: StateFlow<NetState> = _net.asStateFlow()
+    @Volatile private var lostJob: Job? = null
 
     @Volatile private var wake: (() -> Unit)? = null
 
@@ -106,8 +133,14 @@ class AppGraph(private val context: Context) {
     /** The detail screen's Download box, backed by the queue. */
     val downloadButtons = QueueButtons(queue, library, connection.hasLogin, storageGranted)
 
-    /** filters.json, presets.json, settings.json (Browse reads them once when it starts). */
-    val browseStores = BrowseStores.inDir(context.filesDir, AppLog::i)
+    /** An item to open in Detail (the emulator test's way in; AppRoot consumes it). */
+    val openItemRequest = MutableStateFlow<Long?>(null)
+
+    /** The app-wide banner above the tabs: offline, Steam unreachable, or the saved login expired. */
+    val banner: StateFlow<GlobalBanner?> =
+        combine(net, connection.state) { n, c ->
+            Banners.global(n.reach, tokenRejected = c is ConnState.NeedsLogin, signingIn = c is ConnState.SigningIn)
+        }.stateIn(scope, SharingStarted.Eagerly, null)
 
     /** Non-null while something must survive in the background; drives the notification. */
     val foreground: StateFlow<ForegroundStatus?> =
@@ -117,7 +150,8 @@ class AppGraph(private val context: Context) {
     private var started = false
 
     init {
-        connection.workActive = { queue.isRunning }
+        // Jobs that wait for the connection keep the reconnect loop going too.
+        connection.workActive = { queue.hasPendingWork }
         scope.launch {
             queue.load()
             library.rescanSoon()
@@ -133,6 +167,21 @@ class AppGraph(private val context: Context) {
             }
         }
         scope.launch { storageGranted.collect { library.rescanSoon() } }
+        // The Steam link feeds the offline state; a link that is up again lets waiting jobs start.
+        scope.launch {
+            connection.link.collect { l ->
+                val e = when (l) {
+                    is LinkState.Up -> NetState.Event.SteamUp
+                    is LinkState.Offline -> NetState.Event.SteamFailed(l.reason)
+                    else -> NetState.Event.SteamOther
+                }
+                _net.update { it.reduce(e) }
+                if (l is LinkState.Up) queue.onSteamReachable()
+            }
+        }
+        scope.launch {
+            net.map { it.reach }.distinctUntilChanged().collect { r -> AppLog.i("Reachability: ${r.name.lowercase().replace('_', ' ')}") }
+        }
     }
 
     /** Called by the activity; runs once per process. */
@@ -170,15 +219,100 @@ class AppGraph(private val context: Context) {
         wake = if (running) wakeLock("WeSearch:download", 5 * 60 * 60 * 1000L) else null
     }
 
+    /**
+     * Android's default network: available at once; lost only after [NETWORK_LOST_DELAY_MS]
+     * without any network (a Wi-Fi to mobile handover reports a loss and a new network in quick
+     * succession, which must not stop a download).
+     */
     private fun watchNetwork() {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+        if (!hasNetworkNow(cm)) setNetwork(false, immediate = true)
         try {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) = connection.onNetworkAvailable()
+                override fun onAvailable(network: Network) = setNetwork(true)
+                override fun onLost(network: Network) = setNetwork(false)
             })
         } catch (e: Exception) {
             AppLog.e("Could not watch the network", e)
         }
+    }
+
+    private fun hasNetworkNow(cm: ConnectivityManager): Boolean {
+        val n = cm.activeNetwork ?: return false
+        return cm.getNetworkCapabilities(n)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    }
+
+    /**
+     * The network came or went (also the instrumented test's hook when it can't switch the
+     * emulator's network). Lost: confirmed after a short delay, then Browse shows the offline
+     * banner and the queue stops and waits. Back: the queue and the Steam connection go on at once.
+     */
+    @Synchronized
+    fun setNetwork(available: Boolean, immediate: Boolean = false) {
+        lostJob?.cancel()
+        lostJob = null
+        if (available) {
+            _net.update { it.reduce(NetState.Event.NetworkAvailable) }
+            queue.setNetwork(true)
+            connection.onNetworkAvailable()
+            return
+        }
+        lostJob = scope.launch {
+            if (!immediate) delay(NETWORK_LOST_DELAY_MS)
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            if (!immediate && cm != null && hasNetworkNow(cm)) return@launch
+            AppLog.i("No network")
+            _net.update { it.reduce(NetState.Event.NetworkLost) }
+            queue.setNetwork(false)
+        }
+    }
+
+    /** The banner's Retry: connect now instead of waiting for the next backoff step. */
+    fun retryNow() {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        if (cm != null && hasNetworkNow(cm)) setNetwork(true)
+        connection.retryNow()
+    }
+
+    // ---- settings -----------------------------------------------------------------------
+
+    /** Shared storage (`/storage/emulated/0`): download folders must lie inside it. */
+    @Suppress("DEPRECATION")
+    fun sharedStorageRoot(): File = Environment.getExternalStorageDirectory()
+
+    private fun appPrivateDirs(): List<File> =
+        listOfNotNull(context.filesDir, context.cacheDir, context.getExternalFilesDir(null)?.parentFile, context.externalCacheDir?.parentFile)
+
+    /** Checks a folder typed in Settings with the download folder rules; nothing is saved. */
+    fun checkDownloadFolder(path: String): DownloadFolder.Result =
+        DownloadFolder.check(path, sharedStorageRoot(), appPrivateDirs(), create = true)
+
+    /**
+     * Saves [path] as the download folder after [checkDownloadFolder] passed. Existing files stay
+     * where they are; a running download finishes in the old folder, later ones use the new one.
+     */
+    fun setDownloadFolder(path: String): DownloadFolder.Result {
+        val r = checkDownloadFolder(path)
+        if (r is DownloadFolder.Result.Ok) {
+            val dir = r.dir
+            val default = dir.path == defaultDownloadRoot.path
+            settings.update { it.copy(downloadDir = if (default) null else dir.path) }
+            downloadRoot.value = dir
+            AppLog.i("Download folder: ${if (default) "the default" else "changed"}")
+            library.rescanSoon()
+        }
+        return r
+    }
+
+    fun resetDownloadFolder() {
+        settings.update { it.copy(downloadDir = null) }
+        downloadRoot.value = defaultDownloadRoot
+        AppLog.i("Download folder: reset to the default")
+        library.rescanSoon()
+    }
+
+    companion object {
+        const val NETWORK_LOST_DELAY_MS = 2_000L
     }
 
     private fun startService() {

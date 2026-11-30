@@ -36,7 +36,10 @@ data class ForegroundStatus(val title: String, val text: String, val fraction: F
             if (queue.working) {
                 val j = queue.running
                 val title = if (queue.total > 1) "Downloading ${minOf(queue.position, queue.total)} of ${queue.total}" else "Downloading"
-                if (j == null) return ForegroundStatus(title, "Starting the next download", null, downloads = true)
+                if (j == null) {
+                    if (queue.waiting) return ForegroundStatus("Downloads waiting", "Waiting for a connection", null, downloads = true)
+                    return ForegroundStatus(title, "Starting the next download", null, downloads = true)
+                }
                 val name = j.title.ifBlank { "Item ${j.id}" }
                 val step = io.github.berusella.wesearch.logic.DownloadJobs.phaseText(j)
                 val pct = io.github.berusella.wesearch.logic.DownloadJobs.percent(j)

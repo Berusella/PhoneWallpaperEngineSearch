@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.berusella.wesearch.data.AppSettings
 import io.github.berusella.wesearch.data.BrowseStores
+import io.github.berusella.wesearch.data.SettingsRepo
 import io.github.berusella.wesearch.logic.ActiveChips
 import io.github.berusella.wesearch.logic.BrowseLayout
 import io.github.berusella.wesearch.logic.DEFAULT_GROUPS
@@ -45,6 +46,8 @@ class BrowseViewModel(
     private val stores: BrowseStores? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     private val log: (String) -> Unit = {},
+    /** The app's shared settings.json; without one (tests) Browse keeps its own copy. */
+    settingsRepo: SettingsRepo? = null,
 ) : ViewModel() {
     private val _filter = MutableStateFlow(Filters.DEFAULT_STATE)
     val filter: StateFlow<FilterState> = _filter.asStateFlow()
@@ -64,8 +67,8 @@ class BrowseViewModel(
     private val _queryGeneration = MutableStateFlow(0)
     val queryGeneration: StateFlow<Int> = _queryGeneration.asStateFlow()
 
-    private val _settings = MutableStateFlow(AppSettings())
-    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+    private val settingsRepo: SettingsRepo = settingsRepo ?: SettingsRepo(stores?.settings, viewModelScope, log)
+    val settings: StateFlow<AppSettings> = this.settingsRepo.state
 
     private val _presets = MutableStateFlow<List<Preset>>(emptyList())
     val presets: StateFlow<List<Preset>> = _presets.asStateFlow()
@@ -84,7 +87,6 @@ class BrowseViewModel(
 
     init {
         val saved = stores?.let { s ->
-            _settings.value = guard("settings.json") { s.settings.load() } ?: AppSettings()
             _presets.value = guard("presets.json") { s.presets.load() } ?: emptyList()
             guard("filters.json") { s.filters.load() }
         }
@@ -288,19 +290,10 @@ class BrowseViewModel(
 
     fun setLayout(layout: BrowseLayout) = updateSettings { it.copy(layout = layout.wire) }
 
-    private fun updateSettings(change: (AppSettings) -> AppSettings) {
-        val next = change(_settings.value)
-        if (next == _settings.value) return
-        _settings.value = next
-        val store = stores?.settings ?: return
-        viewModelScope.launch(io) {
-            try {
-                store.save(next)
-            } catch (e: Exception) {
-                log("Could not save settings.json: ${e.javaClass.simpleName}")
-            }
-        }
-    }
+    /** Favorites keeps its own layout (stage 6; one shared layout before). */
+    fun setFavoritesLayout(layout: BrowseLayout) = updateSettings { it.copy(favoritesLayout = layout.wire) }
+
+    private fun updateSettings(change: (AppSettings) -> AppSettings) = settingsRepo.update(change)
 
     // ---- results -------------------------------------------------------------------------
 

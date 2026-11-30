@@ -182,6 +182,13 @@ class SteamConnection(
         }
     }
 
+    /** The offline banner's Retry: try to connect now if there is no usable connection. */
+    fun retryNow() {
+        if (usable(false) != null) return
+        log("Retry: connecting to Steam now")
+        kick()
+    }
+
     private fun wanted() = uiActive || workActive()
 
     // ---- sessions ------------------------------------------------------------------

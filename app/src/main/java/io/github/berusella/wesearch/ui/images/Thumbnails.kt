@@ -18,6 +18,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import coil3.serviceLoaderEnabled
 import coil3.compose.AsyncImage
 import coil3.disk.DiskCache
@@ -54,7 +57,28 @@ object Thumbnails {
         return "$url?imw=$size&imh=$size&ima=fit&impolicy=Letterbox&imcolor=%23000000&letterbox=false"
     }
 
-    fun newImageLoader(context: Context): ImageLoader {
+    /** Bytes in Coil's disk cache now (Settings), or null when there is none. */
+    suspend fun diskCacheSize(context: Context): Long? = withContext(Dispatchers.IO) {
+        try {
+            SingletonImageLoader.get(context).diskCache?.size
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Settings, Images, Clear: the disk and memory caches; pictures load again from Steam. */
+    suspend fun clearCaches(context: Context) = withContext(Dispatchers.IO) {
+        val loader = SingletonImageLoader.get(context)
+        loader.memoryCache?.clear()
+        try {
+            loader.diskCache?.clear()
+        } catch (e: Exception) {
+            // A file still open is removed when it is closed; the size shows what is left.
+        }
+    }
+
+    /** [cacheMb]: the disk cache limit from settings.json, read once when the loader is made. */
+    fun newImageLoader(context: Context, cacheMb: Int = (DISK_CACHE_BYTES / (1024 * 1024)).toInt()): ImageLoader {
         return ImageLoader.Builder(context)
             // Only what is added here: coil-gif's animated decoder must not be picked up for
             // every request (grids show the first frame); the detail screen asks for it per request.
@@ -65,7 +89,7 @@ object Thumbnails {
             .diskCache {
                 DiskCache.Builder()
                     .directory(context.cacheDir.resolve("images").toOkioPath())
-                    .maxSizeBytes(DISK_CACHE_BYTES)
+                    .maxSizeBytes(cacheMb.coerceIn(50, 2000) * 1024L * 1024L)
                     .build()
             }
             .crossfade(false)

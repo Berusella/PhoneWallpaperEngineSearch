@@ -38,8 +38,9 @@ class WeApp : Application(), SingletonImageLoader.Factory {
         graph = AppGraph(this)
     }
 
-    /** Coil's process-wide loader: OkHttp, 250 MB disk cache, memory cache, static thumbnails. */
-    override fun newImageLoader(context: PlatformContext): ImageLoader = Thumbnails.newImageLoader(context)
+    /** Coil's process-wide loader: OkHttp, the disk cache size from Settings, memory cache, static thumbnails. */
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
+        Thumbnails.newImageLoader(context, graph.settings.state.value.imageCacheMb)
 
     companion object {
         const val CHANNEL_WORK = "work"

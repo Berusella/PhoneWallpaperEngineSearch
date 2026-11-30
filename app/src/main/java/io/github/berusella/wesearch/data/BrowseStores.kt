@@ -107,22 +107,52 @@ class PresetStore(file: File, private val log: (String) -> Unit = {}) {
     }
 }
 
-/** UI preferences kept in settings.json. Unknown values fall back to the defaults. */
+/**
+ * settings.json. Unknown values fall back to the defaults; [SettingsStore.load] migrates files
+ * from before version 2 (Browse and Favorites shared one layout then).
+ */
 @Serializable
 data class AppSettings(
-    val v: Int = 1,
-    /** "g3", "g2" or "list" (grid.js prefs.layout). */
+    val v: Int = VERSION,
+    /** Browse: "g3", "g2" or "list" (grid.js prefs.layout). */
     val layout: String = BrowseLayout.G3.wire,
+    /** Favorites' own layout; null in files from before version 2 (then it is [layout]). */
+    val favoritesLayout: String? = null,
     /** The filter sheet's "Show Web and Application types" switch. */
     val showWebApp: Boolean = false,
+    /** The download folder as typed (validated before it is saved); null is Download/WE-Workshop. */
+    val downloadDir: String? = null,
+    /** Coil's disk cache limit in MB: one of [IMAGE_CACHE_CHOICES]. Read when the app starts. */
+    val imageCacheMb: Int = DEFAULT_IMAGE_CACHE_MB,
+    /** Detail plays an animated preview on its own (one at a time; grids never animate). */
+    val animatePreviews: Boolean = false,
 ) {
     val browseLayout: BrowseLayout get() = BrowseLayout.of(layout)
+    val favLayout: BrowseLayout get() = BrowseLayout.of(favoritesLayout ?: layout)
+
+    companion object {
+        const val VERSION = 2
+        const val DEFAULT_IMAGE_CACHE_MB = 250
+        val IMAGE_CACHE_CHOICES = listOf(100, 250, 500)
+
+        /** Version 1 (or a damaged file) to the current shape: known layouts, a listed cache size, both layouts set. */
+        fun migrate(s: AppSettings): AppSettings {
+            val browse = BrowseLayout.of(s.layout)
+            return s.copy(
+                v = VERSION,
+                layout = browse.wire,
+                favoritesLayout = BrowseLayout.of(s.favoritesLayout ?: browse.wire).wire,
+                imageCacheMb = s.imageCacheMb.takeIf { it in IMAGE_CACHE_CHOICES } ?: DEFAULT_IMAGE_CACHE_MB,
+                downloadDir = s.downloadDir?.trim()?.takeIf { it.isNotEmpty() },
+            )
+        }
+    }
 }
 
 class SettingsStore(file: File, log: (String) -> Unit = {}) {
     private val store = JsonStore(file, AppSettings.serializer(), log)
 
-    fun load(): AppSettings = store.read()?.let { it.copy(layout = BrowseLayout.of(it.layout).wire) } ?: AppSettings()
+    fun load(): AppSettings = AppSettings.migrate(store.read() ?: AppSettings())
 
     fun save(s: AppSettings) = store.write(s)
 }

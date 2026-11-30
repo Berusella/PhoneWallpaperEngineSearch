@@ -388,14 +388,111 @@ class DownloadQueueTest {
     }
 
     @Test
-    fun offlineFailsWithoutPausing() = runTest {
+    fun steamUnreachableWaitsWithoutSpendingAttemptsAndResumesWhenTheLinkIsUp() = runTest {
         val env = FakeEnv().apply { offline = true }
         val q = queue(env)
         q.enqueue(snap(85))
+        q.enqueue(snap(86))
         advanceUntilIdle()
-        assertEquals(JobState.FAILED, q.state(85))
-        assertEquals("offline", q.state.value.job(85)!!.errorCode)
+        val j = q.state.value.job(85)!!
+        assertEquals(JobState.QUEUED, j.state) // waiting, not failed
+        assertEquals(0, j.attempts)
+        assertEquals(DownloadJobs.Reasons.WAITING, j.note)
+        assertEquals(JobState.QUEUED, q.state(86))
         assertFalse(q.state.value.paused)
+        assertTrue(q.summary.value.waiting)
+        assertTrue(q.hasPendingWork) // the connection keeps trying
+        // Nothing retries in a loop meanwhile.
+        advanceUntilIdle()
+        assertEquals(0, q.state.value.job(85)!!.attempts)
+        env.offline = false
+        q.onSteamReachable()
+        advanceUntilIdle()
+        assertEquals(JobState.DONE, q.state(85))
+        assertEquals(1, q.state.value.job(85)!!.attempts)
+        assertEquals(JobState.DONE, q.state(86))
+        assertFalse(q.summary.value.waiting)
+    }
+
+    @Test
+    fun noNetworkBeforeTheStartNeverFailsTheJob() = runTest {
+        // Airplane mode first, then Download.
+        val env = FakeEnv()
+        val q = queue(env)
+        q.setNetwork(false)
+        q.enqueue(snap(87))
+        advanceUntilIdle()
+        val j = q.state.value.job(87)!!
+        assertEquals(JobState.QUEUED, j.state)
+        assertEquals(0, j.attempts)
+        assertTrue(env.sessions.isEmpty())
+        assertTrue(q.summary.value.waiting)
+        q.setNetwork(true)
+        advanceUntilIdle()
+        assertEquals(JobState.DONE, q.state(87))
+        assertEquals(1, q.state.value.job(87)!!.attempts)
+    }
+
+    @Test
+    fun losingTheNetworkMidDownloadPutsTheJobBackToWait() = runTest {
+        val env = FakeEnv()
+        lateinit var q: DownloadQueue
+        var first = true
+        env.script = { id, dir, isCancelled, progress ->
+            if (first) {
+                first = false
+                File(dir, "half.mp4").writeBytes(ByteArray(10))
+                progress(0.4f)
+                q.setNetwork(false) // airplane mode during the download
+                while (!isCancelled()) delay(100)
+                DlResult(false, 0, 0, "cancelled")
+            } else {
+                FakeEnv.writeVideo(dir, id)
+                DlResult(true, 3, 3_000, null)
+            }
+        }
+        q = queue(env)
+        q.enqueue(snap(88))
+        q.enqueue(snap(89))
+        advanceUntilIdle()
+        val j = q.state.value.job(88)!!
+        assertEquals(JobState.QUEUED, j.state)
+        assertEquals(0, j.attempts) // refunded
+        assertTrue(File(root(), "88/half.mp4").exists()) // files kept for the resume
+        // It is first in line again, before 89.
+        assertEquals(1, DownloadJobs.position(q.state.value, 88))
+        assertEquals(listOf(88L), env.downloadCalls)
+        q.setNetwork(true)
+        advanceUntilIdle()
+        assertEquals(JobState.DONE, q.state(88))
+        assertEquals(JobState.DONE, q.state(89))
+        assertEquals(listOf(88L, 88L, 89L), env.downloadCalls)
+    }
+
+    @Test
+    fun aDropWhileOfflineWaitsInsteadOfFailing() = runTest {
+        val env = FakeEnv()
+        lateinit var q: DownloadQueue
+        var calls = 0
+        env.script = { id, dir, _, _ ->
+            calls++
+            if (calls == 1) {
+                q.setNetwork(false)
+                alive = false
+                DlResult(false, 0, 0, "cancelled")
+            } else {
+                FakeEnv.writeVideo(dir, id)
+                DlResult(true, 3, 3_000, null)
+            }
+        }
+        q = queue(env)
+        q.enqueue(snap(90))
+        advanceUntilIdle()
+        assertEquals(JobState.QUEUED, q.state(90))
+        assertEquals(1, env.sessions.size) // no second session tried without a network
+        q.setNetwork(true)
+        advanceUntilIdle()
+        assertEquals(JobState.DONE, q.state(90))
     }
 
     @Test

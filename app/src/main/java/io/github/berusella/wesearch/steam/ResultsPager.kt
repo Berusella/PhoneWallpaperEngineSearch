@@ -119,7 +119,21 @@ class ResultsPager(
                 throw e
             } catch (e: Exception) {
                 if (myGen != gen) return@launch
-                _state.value = _state.value.copy(loading = false, error = describeError(e))
+                val error = describeError(e)
+                // Offline on the first page: the results saved on disk for this same query, if
+                // any, instead of an error screen (they show with the error, and Retry refreshes).
+                if (_state.value.items.isEmpty() && c == WorkshopQuery.FIRST_CURSOR) {
+                    val saved = try {
+                        repo.loadResults()
+                    } catch (x: Exception) {
+                        null
+                    }
+                    if (myGen == gen && saved != null && restore(saved, filter)) {
+                        _state.value = _state.value.copy(error = error)
+                        return@launch
+                    }
+                }
+                _state.value = _state.value.copy(loading = false, error = error)
             }
         }
     }

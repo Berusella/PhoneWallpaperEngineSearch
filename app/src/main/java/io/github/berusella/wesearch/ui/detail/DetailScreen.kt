@@ -27,6 +27,10 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.snapshots.SnapshotStateMap
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -120,6 +124,12 @@ fun DetailScreen(
     initialExpanded: Boolean = false,
     initialConfirm: Boolean = false,
     gifPages: Set<Int>? = null,
+    /** No connection: what the list knew stays, the description waits (one line, no error box). */
+    offline: Boolean = false,
+    /** Settings, "Animate previews": an animated preview plays by itself. */
+    animatePreviews: Boolean = false,
+    /** What each preview turned out to be (screenshots fill it in; see [PreviewPager]). */
+    previewMotion: SnapshotStateMap<String, PreviewMotion> = remember { mutableStateMapOf() },
 ) {
     val item = ui.item
     var titleBottom by remember { mutableIntStateOf(Int.MAX_VALUE) }
@@ -143,7 +153,7 @@ fun DetailScreen(
             if (item == null) {
                 NoInstantData(ui, actions)
             } else {
-                Body(ui, item, favorite, download, actions, initialExpanded, gifPages, onTitleBottom = { titleBottom = it }, onConfirm = { confirm = true })
+                Body(ui, item, favorite, download, actions, initialExpanded, gifPages, offline, animatePreviews, previewMotion, onTitleBottom = { titleBottom = it }, onConfirm = { confirm = true })
             }
             Spacer(Modifier.height(32.dp))
         }
@@ -166,12 +176,24 @@ private fun Body(
     actions: DetailActions,
     initialExpanded: Boolean,
     gifPages: Set<Int>?,
+    offline: Boolean,
+    animatePreviews: Boolean,
+    previewMotion: SnapshotStateMap<String, PreviewMotion>,
     onTitleBottom: (Int) -> Unit,
     onConfirm: () -> Unit,
 ) {
     val pad = Modifier.padding(horizontal = WeSpacing.section)
     Column(Modifier.fillMaxWidth()) {
-            PreviewPager(DetailText.previewImages(item), Modifier.fillMaxWidth().aspectRatio(4f / 3f), gifPages)
+            val previews = DetailText.previewImages(item)
+            PreviewPager(previews, Modifier.fillMaxWidth().aspectRatio(4f / 3f), gifPages, autoPlay = animatePreviews, motion = previewMotion)
+            // A Scene or Video whose main preview is a still picture: say so, so it doesn't read as broken.
+            if (DetailText.saysStillPreview(item.type) && previews.isNotEmpty() && previewMotion[previews[0]] == PreviewMotion.STILL) {
+                Text(
+                    "Still preview. The wallpaper itself can't be played before download.",
+                    style = WeType.body, color = WeColors.text2,
+                    modifier = pad.padding(top = WeSpacing.gutter).testTag(DETAIL_STILL_NOTE_TAG),
+                )
+            }
             Text(
                 item.title.ifBlank { "Untitled" },
                 style = WeType.title,
@@ -186,11 +208,13 @@ private fun Body(
             FactsStrip(DetailText.facts(item), pad.padding(top = 6.dp))
             val notes = DetailText.notes(item)
             for (n in notes.warnings) WarningNote(n.text, pad, lead = n.lead)
-            when (ui.status) {
-                DetailStatus.ERROR -> StatusBox("Couldn't load the details", ui.error ?: "Something went wrong.", pad) {
+            val waitsForNetwork = offline && ui.full == null && ui.status != DetailStatus.NOT_FOUND
+            when {
+                waitsForNetwork -> OfflineLine(actions.onRetry, pad)
+                ui.status == DetailStatus.ERROR -> StatusBox("Couldn't load the details", ui.error ?: "Something went wrong.", pad) {
                     WeButton("Retry", onClick = actions.onRetry, kind = WeButtonKind.FILLED)
                 }
-                DetailStatus.NOT_FOUND -> NotFoundBox(ui.id, favorite, actions, pad)
+                ui.status == DetailStatus.NOT_FOUND -> NotFoundBox(ui.id, favorite, actions, pad)
                 else -> Unit
             }
             if (ui.status != DetailStatus.NOT_FOUND) {
@@ -237,7 +261,7 @@ private fun Body(
                 }
                 DetailsTable(DetailText.detailRows(item, ui.author, loaded = ui.full != null), pad)
                 Tags(item.tags, actions.onTag, pad)
-                Description(ui, actions.onOpenUrl, initialExpanded, pad)
+                if (!waitsForNetwork) Description(ui, actions.onOpenUrl, initialExpanded, pad)
             }
     }
 }
@@ -259,6 +283,26 @@ private fun ConfirmDialog(item: WorkshopItem, onDismiss: () -> Unit, onConfirm: 
                 WeButton("Download anyway", onClick = onConfirm, kind = WeButtonKind.PRIMARY)
             }
         }
+    }
+}
+
+const val DETAIL_OFFLINE_TAG = "detail-offline"
+const val DETAIL_STILL_NOTE_TAG = "detail-still-note"
+
+/** Offline with only the list's data: one plain line instead of an error box; it loads by itself later. */
+@Composable
+private fun OfflineLine(onRetry: () -> Unit, modifier: Modifier) {
+    Row(
+        modifier.fillMaxWidth().padding(top = 4.dp).testTag(DETAIL_OFFLINE_TAG),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(WeSpacing.gutter),
+    ) {
+        Icon(WeIcons.cloudOff, contentDescription = null, tint = WeColors.text2, modifier = Modifier.size(18.dp))
+        Text(
+            "Description needs a connection. It loads when the phone is online.",
+            style = WeType.body, color = WeColors.text2, modifier = Modifier.weight(1f),
+        )
+        WeButton("Retry", onClick = onRetry, kind = WeButtonKind.TEXT)
     }
 }
 
@@ -302,7 +346,9 @@ private fun FactsStrip(facts: List<DetailText.Fact>, modifier: Modifier = Modifi
     if (facts.isEmpty()) return
     FlowRow(
         modifier.fillMaxWidth().padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(20.dp),
+        // 12 dp keeps all five cells (Type, Resolution, Size, Subscribers, Rating) on one row
+        // at 360 dp with normal text; larger text wraps whole cells.
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         for (f in facts) {

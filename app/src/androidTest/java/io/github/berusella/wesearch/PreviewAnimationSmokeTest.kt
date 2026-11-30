@@ -1,0 +1,122 @@
+package io.github.berusella.wesearch
+
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.util.Log
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import io.github.berusella.wesearch.log.AppLog
+import io.github.berusella.wesearch.ui.MainActivity
+import io.github.berusella.wesearch.ui.detail.DETAIL_TITLE_TAG
+import io.github.berusella.wesearch.ui.detail.PREVIEW_PAGER_TAG
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * The phone bug from stage 5: an animated GIF preview showed Play, but tapping it left a still
+ * picture. Opens item [GIF_ITEM] (a Scene whose Workshop preview is a 50-frame GIF, checked with
+ * Steam's public details and the image itself), waits until the app has read the cached bytes
+ * and called the preview animated, taps the picture (not a small button), and compares two
+ * screenshots of the preview 700 ms apart: they must differ. A second tap stops it: two more
+ * screenshots must be equal. Real screenshots go to emu-gif-1.png and emu-gif-2.png.
+ *
+ * After the tap only adb input and screenshots are used: the Compose test clock waits for idle,
+ * which a running animation may never reach.
+ */
+@RunWith(AndroidJUnit4::class)
+class PreviewAnimationSmokeTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<MainActivity>()
+
+    private fun say(msg: String) = Log.i("WeSmoke", msg)
+
+    @Test
+    fun gifPreviewAnimatesWhenTapped() {
+        val graph = WeApp.graph(compose.activity)
+        val ui = InstrumentationRegistry.getInstrumentation().uiAutomation
+        // Wait for the connection (the first tiles), as the Browse test does.
+        val up = try {
+            compose.waitUntil(timeoutMillis = 90_000) { graph.connection.link.value is io.github.berusella.wesearch.steam.LinkState.Up }
+            true
+        } catch (e: Throwable) {
+            false
+        }
+        if (!up) {
+            say("gif: NO NETWORK PATH TO STEAM; skipping")
+            assumeTrue(false)
+        }
+        compose.runOnUiThread { graph.openItemRequest.value = GIF_ITEM }
+        compose.waitUntil(timeoutMillis = 45_000) { compose.onAllNodesWithTag(DETAIL_TITLE_TAG).fetchSemanticsNodes().isNotEmpty() }
+        // The preview arrives through Steam's resizer; the app reads the cached file and logs what it is.
+        compose.waitUntil(timeoutMillis = 60_000) { AppLog.lines.value.any { it.contains("Preview 1: ") } }
+        val kindLine = AppLog.lines.value.last { it.contains("Preview 1: ") }
+        say("gif: $kindLine")
+        if (!kindLine.contains("gif animated")) throw AssertionError("the preview was not recognised as animated: $kindLine")
+
+        val node = compose.onAllNodesWithTag(PREVIEW_PAGER_TAG).fetchSemanticsNodes().first()
+        val b = node.boundsInWindow
+        val loc = IntArray(2)
+        compose.runOnUiThread { compose.activity.window.decorView.getLocationOnScreen(loc) }
+        val rect = Rect(b.left.toInt() + loc[0], b.top.toInt() + loc[1], b.right.toInt() + loc[0], b.bottom.toInt() + loc[1])
+        say("gif: preview at $rect")
+        Thread.sleep(1_500)
+        val still1 = crop(ui.takeScreenshot(), rect)
+        Thread.sleep(700)
+        val still2 = crop(ui.takeScreenshot(), rect)
+        say("gif: before the tap, frames 700 ms apart differ in ${diff(still1, still2)} sampled pixels (expected 0)")
+
+        // Tap the middle of the picture.
+        ui.executeShellCommand("input tap ${rect.centerX()} ${rect.centerY()}").close()
+        val t0 = System.currentTimeMillis()
+        while (System.currentTimeMillis() - t0 < 30_000 && AppLog.lines.value.none { it.contains("Preview animation") }) Thread.sleep(200)
+        val animLine = AppLog.lines.value.lastOrNull { it.contains("Preview animation") } ?: "(no animation line)"
+        say("gif: $animLine")
+        Thread.sleep(1_000)
+        val a = crop(ui.takeScreenshot(), rect)
+        Thread.sleep(700)
+        val c = crop(ui.takeScreenshot(), rect)
+        val moving = diff(a, c)
+        say("gif: after the tap, frames 700 ms apart differ in $moving sampled pixels")
+        ui.executeShellCommand("screencap -p /data/local/tmp/emu-gif-1.png").close()
+        Thread.sleep(700)
+        ui.executeShellCommand("screencap -p /data/local/tmp/emu-gif-2.png").close()
+        Thread.sleep(500)
+        if (moving == 0) throw AssertionError("the preview did not animate after the tap; $animLine")
+
+        // Tap again: it stops on the still picture.
+        ui.executeShellCommand("input tap ${rect.centerX()} ${rect.centerY()}").close()
+        Thread.sleep(1_500)
+        val s1 = crop(ui.takeScreenshot(), rect)
+        Thread.sleep(700)
+        val s2 = crop(ui.takeScreenshot(), rect)
+        val after = diff(s1, s2)
+        say("gif: after the second tap, frames differ in $after sampled pixels (stopped: ${after == 0})")
+        if (after != 0) throw AssertionError("the preview kept moving after the second tap")
+    }
+
+    private fun crop(full: Bitmap, r: Rect): Bitmap {
+        val left = r.left.coerceIn(0, full.width - 1)
+        val top = r.top.coerceIn(0, full.height - 1)
+        val w = r.width().coerceAtMost(full.width - left).coerceAtLeast(1)
+        val h = r.height().coerceAtMost(full.height - top).coerceAtLeast(1)
+        return Bitmap.createBitmap(full, left, top, w, h)
+    }
+
+    /** Sampled pixels (every 4th in both directions) that differ. */
+    private fun diff(x: Bitmap, y: Bitmap): Int {
+        var n = 0
+        val w = minOf(x.width, y.width)
+        val h = minOf(x.height, y.height)
+        for (j in 0 until h step 4) for (i in 0 until w step 4) if (x.getPixel(i, j) != y.getPixel(i, j)) n++
+        return n
+    }
+
+    companion object {
+        /** "Swing till Death Portrait": a Scene whose preview is a 256x256 GIF with 50 frames. */
+        const val GIF_ITEM = 3428956359L
+    }
+}

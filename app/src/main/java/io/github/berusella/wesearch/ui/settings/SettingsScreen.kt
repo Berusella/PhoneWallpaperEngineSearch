@@ -1,39 +1,31 @@
 package io.github.berusella.wesearch.ui.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.ScrollState
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,20 +33,307 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import io.github.berusella.wesearch.steam.CodeKind
+import androidx.compose.ui.window.Dialog
+import io.github.berusella.wesearch.data.AppSettings
 import io.github.berusella.wesearch.steam.ConnState
 import io.github.berusella.wesearch.steam.SessionState
 import io.github.berusella.wesearch.ui.TopBar
-import io.github.berusella.wesearch.ui.We
+import io.github.berusella.wesearch.ui.components.NoteBlock
+import io.github.berusella.wesearch.ui.components.RadioRow
+import io.github.berusella.wesearch.ui.components.SwitchRow
+import io.github.berusella.wesearch.ui.components.WeButton
+import io.github.berusella.wesearch.ui.components.WeButtonKind
+import io.github.berusella.wesearch.ui.components.WeTextField
+import io.github.berusella.wesearch.ui.filters.DialogButtons
+import io.github.berusella.wesearch.ui.filters.DialogCard
+import io.github.berusella.wesearch.ui.filters.DialogTitle
+import io.github.berusella.wesearch.ui.theme.WeColors
+import io.github.berusella.wesearch.ui.theme.WeSpacing
+import io.github.berusella.wesearch.ui.theme.WeType
+import weworkshop.steam.RecordLine
 
-/** Everything Settings can ask for. Implemented by [io.github.berusella.wesearch.ui.MainActivity] on top of the app graph. */
+const val SETTINGS_FOLDER_TAG = "settings-folder"
+const val SETTINGS_FOLDER_SAVE_TAG = "settings-folder-save"
+const val SETTINGS_ANIMATE_TAG = "settings-animate"
+const val SETTINGS_SIGNIN_TAG = "settings-signin"
+
+/** Everything Settings shows; plain values, so screenshots drive it with fake data. */
+data class SettingsUi(
+    val versionName: String,
+    val versionCode: Int,
+    val conn: ConnState,
+    val session: SessionState,
+    val signingIn: Boolean,
+    /** Downloads queued or running: signing out pauses them. */
+    val activeDownloads: Int,
+    val storageGranted: Boolean,
+    /** The download folder in use and the default one. */
+    val folder: String,
+    val defaultFolder: String,
+    val settings: AppSettings,
+    /** Bytes in the image disk cache now; null while unknown. */
+    val imageCacheBytes: Long?,
+    val logLines: List<String>,
+    val lastError: String?,
+)
+
+/** What Settings can do. Implemented by MainActivity and AppRoot on top of the app graph. */
+class SettingsActions(
+    val onBack: () -> Unit = {},
+    val openSignIn: () -> Unit = {},
+    val signOut: () -> Unit = {},
+    val retrySavedLogin: () -> Unit = {},
+    val openStorageSettings: () -> Unit = {},
+    /** Validates and saves; returns the problem in plain words, or null when saved. */
+    val setFolder: (String) -> String? = { null },
+    val resetFolder: () -> Unit = {},
+    val setImageCacheMb: (Int) -> Unit = {},
+    val clearImageCache: () -> Unit = {},
+    val setAnimatePreviews: (Boolean) -> Unit = {},
+    val copyLog: () -> Unit = {},
+    val clearLog: () -> Unit = {},
+    val openRepo: () -> Unit = {},
+)
+
+const val REPO_URL = "https://github.com/Berusella/PhoneWallpaperEngineSearch"
+
+/**
+ * Settings (DESIGN.md: sections split by hairlines, one title size, sentence labels, no cards):
+ * Account, Download folder, Images, Previews, Wallpaper Engine on Android (facts), About and log.
+ * [folderText]/[folderError]: the folder field's starting text and problem (screenshots).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    ui: SettingsUi,
+    actions: SettingsActions,
+    modifier: Modifier = Modifier,
+    folderText: String? = null,
+    folderError: String? = null,
+    scroll: ScrollState = rememberScrollState(),
+) {
+    var confirmSignOut by remember { mutableStateOf(false) }
+    Column(
+        modifier
+            .fillMaxSize()
+            .background(WeColors.bg)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .imePadding(),
+    ) {
+        TopBar("Settings", onBack = actions.onBack)
+        Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
+            Section("Account") { Account(ui, actions, onSignOut = { if (ui.activeDownloads > 0) confirmSignOut = true else actions.signOut() }) }
+            Section("Download folder") { Folder(ui, actions, folderText, folderError) }
+            Section("Images") { Images(ui, actions) }
+            Section("Previews") {
+                SwitchRow("Animate previews", ui.settings.animatePreviews, actions.setAnimatePreviews, tag = SETTINGS_ANIMATE_TAG)
+                Help("When on, the detail screen plays an animated preview by itself. One plays at a time; grids always show still pictures.")
+            }
+            Section("Wallpaper Engine on Android") {
+                Fact("Scene and Video wallpapers play. Web and Application wallpapers do not.")
+                Fact("Playback is silent.")
+                Fact("Video above 1920×1088 may stutter or show glitches on phones like this one.")
+            }
+            Section("About", last = true) { About(ui, actions) }
+        }
+    }
+    if (confirmSignOut) {
+        Dialog(onDismissRequest = { confirmSignOut = false }) {
+            DialogCard(Modifier.padding(horizontal = WeSpacing.section)) {
+                DialogTitle("Sign out of Steam?")
+                Text(
+                    "${ui.activeDownloads} ${if (ui.activeDownloads == 1) "download" else "downloads"} in the queue will pause " +
+                        "until you sign in again. Files already downloaded stay.",
+                    style = WeType.body, color = WeColors.text2, modifier = Modifier.padding(end = WeSpacing.gutter),
+                )
+                DialogButtons(onCancel = { confirmSignOut = false }) {
+                    WeButton("Sign out", onClick = {
+                        confirmSignOut = false
+                        actions.signOut()
+                    }, kind = WeButtonKind.DANGER)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Account(ui: SettingsUi, actions: SettingsActions, onSignOut: () -> Unit) {
+    val s = ui.session
+    when {
+        s is SessionState.SignedIn -> {
+            Status("Signed in to Steam", ok = true)
+            Help("Downloads use this account. ${s.licenses} licenses.")
+            Row2 { WeButton("Sign out", onClick = onSignOut, kind = WeButtonKind.DANGER) }
+        }
+        s is SessionState.Offline -> {
+            Status("Signed in, not connected")
+            NoteBlock(s.message)
+            Row2 {
+                WeButton("Retry", onClick = actions.retrySavedLogin, kind = WeButtonKind.FILLED)
+                WeButton("Sign out", onClick = onSignOut, kind = WeButtonKind.DANGER)
+            }
+        }
+        ui.signingIn || s is SessionState.Working || s is SessionState.AwaitingApproval || s is SessionState.AwaitingCode -> {
+            Status("Signing in")
+            Row2 { WeButton("Continue signing in", onClick = actions.openSignIn, kind = WeButtonKind.FILLED) }
+        }
+        else -> {
+            Status("Not signed in")
+            (s as? SessionState.SignedOut)?.notice?.let { NoteBlock(it) }
+            Help("Browsing works without an account. Downloads need a Steam account that owns Wallpaper Engine.")
+            Row2 {
+                WeButton("Sign in", onClick = actions.openSignIn, kind = WeButtonKind.PRIMARY, modifier = Modifier.testTag(SETTINGS_SIGNIN_TAG))
+            }
+        }
+    }
+    connLine(ui.conn)?.let { Help(it) }
+}
+
+/** One line about the connection, only when it says something the status above doesn't. */
+private fun connLine(conn: ConnState): String? = when (conn) {
+    is ConnState.Connecting -> "Connecting to Steam" + if (conn.attempt > 1) " (try ${conn.attempt})." else "."
+    is ConnState.Offline -> "Steam can't be reached right now (${conn.reason}). The app keeps trying."
+    else -> null
+}
+
+@Composable
+private fun Folder(ui: SettingsUi, actions: SettingsActions, folderText: String?, folderError: String?) {
+    val focus = LocalFocusManager.current
+    var text by rememberSaveable(ui.folder) { mutableStateOf(folderText ?: ui.folder) }
+    var error by remember(ui.folder) { mutableStateOf(folderError) }
+    val changed = text.trim() != ui.folder
+    val save = {
+        focus.clearFocus()
+        error = actions.setFolder(text)
+    }
+    WeTextField(
+        value = text,
+        onValueChange = {
+            text = it.take(1024)
+            error = null
+        },
+        label = "Folder",
+        mono = true,
+        error = error,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { if (changed) save() }),
+        tag = SETTINGS_FOLDER_TAG,
+    )
+    Row2 {
+        WeButton("Save", onClick = save, kind = WeButtonKind.FILLED, enabled = changed, modifier = Modifier.testTag(SETTINGS_FOLDER_SAVE_TAG))
+        if (ui.folder != ui.defaultFolder || text.trim() != ui.defaultFolder) {
+            WeButton("Reset to default", onClick = {
+                focus.clearFocus()
+                error = null
+                text = ui.defaultFolder
+                actions.resetFolder()
+            }, kind = WeButtonKind.QUIET)
+        }
+    }
+    Help("A folder in shared storage, for example ${ui.defaultFolder}. Changing it never moves or deletes files already downloaded; a download that is running finishes in the old folder.")
+    Help("Downloads run one at a time.")
+    if (ui.storageGranted) {
+        Status("All files access is on", ok = true)
+    } else {
+        Status("All files access is off")
+        Help("The app needs it to create, replace and delete files in this folder.")
+        Row2 { WeButton("Allow all files access", onClick = actions.openStorageSettings, kind = WeButtonKind.FILLED) }
+    }
+}
+
+@Composable
+private fun Images(ui: SettingsUi, actions: SettingsActions) {
+    Text("Cache size", style = WeType.body, color = WeColors.text2)
+    Column(Modifier.selectableGroup()) {
+        for (mb in AppSettings.IMAGE_CACHE_CHOICES) {
+            RadioRow("$mb MB", ui.settings.imageCacheMb == mb, onClick = { actions.setImageCacheMb(mb) })
+        }
+    }
+    Help("A new size applies the next time the app starts.")
+    val used = ui.imageCacheBytes?.let { if (it <= 0) "Empty" else "${RecordLine.formatBytes(it)} used" } ?: "Checking…"
+    Row2(verticalCenter = true) {
+        Text(used, style = WeType.bodyNum, color = WeColors.text)
+        WeButton("Clear", onClick = actions.clearImageCache, kind = WeButtonKind.QUIET, enabled = (ui.imageCacheBytes ?: 0) > 0)
+    }
+}
+
+@Composable
+private fun About(ui: SettingsUi, actions: SettingsActions) {
+    Text("WE Search ${ui.versionName} (build ${ui.versionCode})", style = WeType.bodyNum, color = WeColors.text)
+    Row2 { WeButton("Source code on GitHub", onClick = actions.openRepo, kind = WeButtonKind.QUIET) }
+    ui.lastError?.let { NoteBlock(it) }
+    Text("Log", style = WeType.title, color = WeColors.text, modifier = Modifier.padding(top = WeSpacing.gutter).semantics { heading() })
+    Help("Copy log puts the lines below on the clipboard. It never contains your password, codes or tokens; the account name shows as <account>.")
+    Row2 {
+        WeButton("Copy log", onClick = actions.copyLog, kind = WeButtonKind.FILLED)
+        WeButton("Clear", onClick = actions.clearLog, kind = WeButtonKind.TEXT)
+    }
+    val state = rememberLazyListState()
+    LaunchedEffect(ui.logLines.size) { if (ui.logLines.isNotEmpty()) state.scrollToItem(ui.logLines.lastIndex) }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(240.dp)
+            .background(WeColors.surface)
+            .padding(WeSpacing.gutter),
+    ) {
+        LazyColumn(state = state, modifier = Modifier.fillMaxSize()) {
+            items(ui.logLines) { line ->
+                val color = if (line.contains("ERROR") || line.contains("FAILED")) WeColors.exc else WeColors.text2
+                Text(line, style = WeType.mono, color = color)
+            }
+        }
+    }
+}
+
+/** A section: title, its rows, a hairline below (none after the last). */
+@Composable
+private fun Section(title: String, last: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = WeSpacing.section, vertical = WeSpacing.row),
+        verticalArrangement = Arrangement.spacedBy(WeSpacing.gutter),
+    ) {
+        Text(title, style = WeType.title, color = WeColors.text, modifier = Modifier.semantics { heading() })
+        content()
+    }
+    if (!last) HorizontalDivider(thickness = WeSpacing.hairline, color = WeColors.line)
+}
+
+@Composable
+private fun Status(text: String, ok: Boolean = false) {
+    Text(text, style = WeType.strong, color = if (ok) WeColors.ok else WeColors.text)
+}
+
+@Composable
+private fun Help(text: String) {
+    Text(text, style = WeType.body, color = WeColors.text2)
+}
+
+@Composable
+private fun Fact(text: String) {
+    Text("· $text", style = WeType.body, color = WeColors.text)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Row2(verticalCenter: Boolean = false, content: @Composable () -> Unit) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(WeSpacing.gutter),
+        verticalArrangement = Arrangement.spacedBy(WeSpacing.gutter),
+        itemVerticalAlignment = if (verticalCenter) androidx.compose.ui.Alignment.CenterVertically else androidx.compose.ui.Alignment.Top,
+    ) { content() }
+}
+
+/** What the activity provides for Settings and the sign-in screen (Steam calls, intents, the clipboard). */
 class ScreenActions(
     val signIn: (username: String, password: CharArray, preferCode: Boolean) -> Unit,
     val submitCode: (String) -> Unit,
@@ -66,296 +345,5 @@ class ScreenActions(
     val openStorageSettings: () -> Unit,
     val copyLog: () -> Unit,
     val clearLog: () -> Unit,
+    val openRepo: () -> Unit = {},
 )
-
-/**
- * Settings: Account (the prototype's proven sign-in flow), Downloads (the folder and All files
- * access; downloads run one at a time) and the log.
- */
-@Composable
-fun SettingsScreen(
-    version: String,
-    conn: ConnState,
-    session: SessionState,
-    logLines: List<String>,
-    lastError: String?,
-    signingIn: Boolean,
-    storageGranted: Boolean,
-    workshopRoot: String,
-    actions: ScreenActions,
-    onBack: () -> Unit,
-) {
-    // Form state lives here, above the per-state branches, so going back from the approval
-    // screen to the form keeps what was typed. The password is never saved to a bundle.
-    var username by rememberSaveable { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var preferCode by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(session is SessionState.SignedIn) {
-        if (session is SessionState.SignedIn) password = ""
-    }
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(We.bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .imePadding(),
-    ) {
-    TopBar("Settings", onBack = onBack)
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = We.section, vertical = We.row),
-        verticalArrangement = Arrangement.spacedBy(We.row),
-    ) {
-        Section("Account") {
-            Text(connLine(conn), style = MaterialTheme.typography.bodyMedium, color = We.text2)
-            SteamSection(
-                session = session,
-                username = username, onUsername = { username = it },
-                password = password, onPassword = { password = it },
-                preferCode = preferCode, onPreferCode = { preferCode = it },
-                signingIn = signingIn,
-                actions = actions,
-            )
-        }
-        Hairline()
-
-        Section("Downloads") {
-            Text("Folder", style = MaterialTheme.typography.bodySmall, color = We.text2)
-            Text(workshopRoot, style = We.mono)
-            Text(
-                "Downloads run one at a time. The queue keeps going in the background and after the app is closed; " +
-                    "it resumes when you open the app again.",
-                style = MaterialTheme.typography.bodySmall, color = We.text2,
-            )
-            if (storageGranted) {
-                Text("All files access: allowed", style = MaterialTheme.typography.bodySmall, color = We.ok)
-            } else {
-                Text(
-                    "Downloads go to the folder above, which Termux also writes to. To create, replace and delete " +
-                        "files there, the app needs All files access. On the next screen, turn on " +
-                        "\"Allow access to manage all files\", then come back.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                PrimaryButton("Allow all files access", onClick = actions.openStorageSettings)
-            }
-        }
-        Hairline()
-
-        lastError?.let { Notice(it) }
-        LogSection(logLines, actions)
-        Text("WE Search $version", style = MaterialTheme.typography.bodySmall, color = We.text2)
-    }
-    }
-}
-
-/** One line about the connection above the account controls. */
-private fun connLine(conn: ConnState): String = when (conn) {
-    ConnState.Anonymous -> "Connected to Steam without an account. Browsing works; downloads need a sign-in."
-    is ConnState.SignedIn -> "Connected to Steam with your account."
-    is ConnState.Connecting -> "Connecting to Steam" + if (conn.attempt > 1) " (try ${conn.attempt})" else ""
-    is ConnState.Offline -> "Steam can't be reached right now: ${conn.reason}."
-    is ConnState.NeedsLogin -> "Browsing works without an account; sign in again to download."
-    is ConnState.SigningIn -> "Signing in. Browsing goes on meanwhile."
-    ConnState.Disconnected -> "Not connected to Steam."
-}
-
-@Composable
-private fun SteamSection(
-    session: SessionState,
-    username: String, onUsername: (String) -> Unit,
-    password: String, onPassword: (String) -> Unit,
-    preferCode: Boolean, onPreferCode: (Boolean) -> Unit,
-    signingIn: Boolean,
-    actions: ScreenActions,
-) {
-    when (session) {
-        is SessionState.SignedOut -> {
-            session.notice?.let { Notice(it) }
-            OutlinedTextField(
-                value = username, onValueChange = onUsername,
-                label = { Text("Steam username") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = password, onValueChange = onPassword,
-                label = { Text("Password") }, singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = We.control44)) {
-                Checkbox(checked = preferCode, onCheckedChange = onPreferCode)
-                Text(
-                    "Type a Steam Guard code instead of approving in the Steam app",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            PrimaryButton(
-                "Sign in",
-                enabled = !signingIn && username.isNotBlank() && password.isNotEmpty(),
-                onClick = { actions.signIn(username, password.toCharArray(), preferCode) },
-            )
-            Text(
-                "Your password goes only to Steam. The app keeps Steam's sign-in token, encrypted with a key " +
-                    "held by Android's Keystore, so next time no password is needed.",
-                style = MaterialTheme.typography.bodySmall, color = We.text2,
-            )
-        }
-
-        is SessionState.Working -> {
-            Busy(session.step)
-            if (session.interactive) TextButton(onClick = actions.cancelSignIn) { Text("Cancel") }
-        }
-
-        is SessionState.AwaitingApproval -> {
-            if (session.emailLink) {
-                Text("Allow the sign-in from Steam's email", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Steam sent you an email. Open the link in it to allow this sign-in, then come back here.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Busy("Waiting for confirmation")
-            } else {
-                Text("Approve the sign-in in the Steam app", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Open the Steam app on this phone, approve the request, then come back here. " +
-                        "Take your time: the app keeps waiting in the background, and a notification shows it is still running.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Busy("Waiting for approval")
-                PrimaryButton("Open Steam app", onClick = actions.openSteamApp)
-            }
-            Row {
-                if (session.codeKind != null) TextButton(onClick = actions.useCodeInstead) { Text("Use a code instead") }
-                TextButton(onClick = actions.cancelSignIn) { Text("Cancel") }
-            }
-        }
-
-        is SessionState.AwaitingCode -> {
-            var code by remember(session) { mutableStateOf("") }
-            val what = when (session.kind) {
-                CodeKind.DEVICE -> "Enter the Steam Guard code shown in the Steam app."
-                CodeKind.EMAIL -> "Enter the Steam Guard code Steam sent to your email" +
-                    (session.emailHint?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "") + "."
-            }
-            Text(what, style = MaterialTheme.typography.bodyMedium)
-            if (session.previousWrong) {
-                Notice(
-                    if (session.kind == CodeKind.EMAIL) "That code was not accepted. Use the code from the newest email from Steam."
-                    else "That code was not accepted. Wait for a new code in the Steam app and try again.",
-                )
-            }
-            OutlinedTextField(
-                value = code, onValueChange = { code = it.trim().take(12) },
-                label = { Text("Steam Guard code") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Ascii,
-                    capitalization = KeyboardCapitalization.Characters,
-                    autoCorrectEnabled = false,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            PrimaryButton("Submit code", enabled = code.length >= 4, onClick = { actions.submitCode(code) })
-            TextButton(onClick = actions.cancelSignIn) { Text("Cancel") }
-        }
-
-        is SessionState.SignedIn -> {
-            Text("Signed in · ${session.licenses} licenses", style = MaterialTheme.typography.bodyMedium, color = We.ok)
-            TextButton(onClick = actions.signOut) { Text("Sign out", color = We.exc) }
-        }
-
-        is SessionState.Offline -> {
-            Notice(session.message)
-            Row(horizontalArrangement = Arrangement.spacedBy(We.gutter)) {
-                PrimaryButton("Retry", onClick = actions.retrySavedLogin)
-                TextButton(onClick = actions.signOut) { Text("Sign out", color = We.exc) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LogSection(lines: List<String>, actions: ScreenActions) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Log", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-        TextButton(onClick = actions.clearLog) { Text("Clear") }
-        PrimaryButton("Copy log", onClick = actions.copyLog)
-    }
-    Text(
-        "Copy log puts everything below on the clipboard, ready to paste. It never contains your password, " +
-            "codes or tokens; the account name shows as <account>.",
-        style = MaterialTheme.typography.bodySmall, color = We.text2,
-    )
-    val state = rememberLazyListState()
-    LaunchedEffect(lines.size) {
-        if (lines.isNotEmpty()) state.scrollToItem(lines.lastIndex)
-    }
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(360.dp)
-            .background(We.surface, We.radius)
-            .border(1.dp, We.line, We.radius)
-            .padding(We.gutter),
-    ) {
-        LazyColumn(state = state, modifier = Modifier.fillMaxSize()) {
-            itemsIndexed(lines) { _, line ->
-                val color = if (line.contains("ERROR") || line.contains("FAILED")) We.exc else We.text2
-                Text(line, style = We.mono, color = color)
-            }
-        }
-    }
-}
-
-@Composable
-private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(We.gutter)) {
-        Text(title, style = MaterialTheme.typography.titleMedium)
-        content()
-    }
-}
-
-@Composable
-private fun Hairline() = HorizontalDivider(thickness = 1.dp, color = We.line)
-
-@Composable
-private fun Notice(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.bodyMedium,
-        color = We.text,
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(We.warn.copy(alpha = 0.10f))
-            .padding(horizontal = We.row, vertical = We.gutter),
-    )
-}
-
-@Composable
-private fun Busy(text: String) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = We.control44)) {
-        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-        Spacer(Modifier.width(We.row))
-        Text(text, style = MaterialTheme.typography.bodyMedium)
-    }
-}
-
-@Composable
-private fun PrimaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        shape = We.radius,
-        modifier = Modifier.heightIn(min = We.control44),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = We.accent,
-            contentColor = We.accentInk,
-            disabledContainerColor = We.surface2,
-            disabledContentColor = Color(0xFF6B6E75),
-        ),
-    ) { Text(text) }
-}

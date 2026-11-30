@@ -65,7 +65,7 @@ jobs:
 
   apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       # Signed builds only for the owner's pushes to main and manual runs on main.
       SIGN: ${{ github.ref == 'refs/heads/main' && github.actor == github.repository_owner && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
@@ -135,6 +135,37 @@ jobs:
           fi
           unzip -l "$APK" | grep -q ' lib/arm64-v8a/libzstd-jni'
 
+      # R8 (stage 6): what is left and what is biggest. apkanalyzer ships with the runner's SDK.
+      - name: APK size report
+        if: always()
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -n1)
+          test -n "$APK" || exit 0
+          echo "APK bytes: $(stat -c %s "$APK")"
+          unzip -lv "$APK" | sort -k1 -n -r | head -n 25
+          AA=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/apkanalyzer 2>/dev/null | head -n1)
+          if [ -n "$AA" ]; then
+            "$AA" apk summary "$APK" || true
+            echo "--- dex: biggest packages (defined bytes) ---"
+            "$AA" dex packages --defined-only "$APK" 2>/dev/null | awk '$1=="P"' | sort -k4 -n -r | head -n 40 || true
+          fi
+          MAP=app/build/outputs/mapping/release
+          ls -l "$MAP" || true
+          if [ -f "$MAP/usage.txt" ]; then
+            echo "--- removed JavaSteam / protobuf / serializer classes (usage.txt, class lines) ---"
+            grep -E '^(in\.dragonbra\.javasteam|com\.google\.protobuf|.*\$\$serializer)' "$MAP/usage.txt" | grep -v '^ ' | head -n 40 || true
+            echo "count: $(grep -cE '^(in\.dragonbra\.javasteam|com\.google\.protobuf)' "$MAP/usage.txt" || true)"
+          fi
+
+      # R8's own record: mapping, removed code, final configuration, missing classes.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: r8-outputs
+          path: app/build/outputs/mapping/release/
+          retention-days: 14
+          if-no-files-found: ignore
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.SIGN == 'true'
         with:
@@ -195,7 +226,7 @@ jobs:
   # flaky emulator never blocks the APK artifact.
   emulator-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -210,11 +241,13 @@ jobs:
         with:
           cache-provider: basic
 
-      - name: Build debug and test APKs before the emulator starts
+      # Since stage 6 the emulator runs the minified qa build (release R8 rules, debug-signed).
+      - name: Build qa (minified) and test APKs before the emulator starts
         run: |
-          ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
-          # Debug builds carry arm64-v8a (phone) and x86_64 (this emulator) only.
-          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep ' lib/' | awk '{print $4}' | cut -d/ -f2 | sort | uniq -c
+          ./gradlew --no-daemon :app:assembleQa :app:assembleQaAndroidTest
+          # qa carries arm64-v8a (phone) and x86_64 (this emulator) only.
+          unzip -l app/build/outputs/apk/qa/app-qa.apk | grep ' lib/' | awk '{print $4}' | cut -d/ -f2 | sort | uniq -c
+          ls -l app/build/outputs/apk/qa/app-qa.apk
 
       - name: Enable KVM
         run: |
@@ -239,13 +272,8 @@ jobs:
           path: |
             app/build/reports/androidTests/
             app/build/outputs/androidTest-results/
+            app/build/outputs/mapping/qa/
             emulator-logcat.txt
-            emu-browse.png
-            emu-browse-list.png
-            emu-detail.png
-            emu-detail-description.png
-            emu-favorites.png
-            emu-downloads-queue.png
-            emu-downloads-library.png
+            emu-*.png
           retention-days: 7
           if-no-files-found: ignore

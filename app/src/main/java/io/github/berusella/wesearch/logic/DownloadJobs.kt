@@ -136,6 +136,7 @@ object DownloadJobs {
         const val INTERRUPTED = "Interrupted when the app was closed; queued again."
         const val SUSPENDED = "Stopped by Android's time limit for background work; resumes when you open the app."
         const val AFTER_SIGN_IN = "Queued again after sign-in."
+        const val WAITING = "Waiting for a connection; starts again by itself."
         fun timeout(sec: Long) = "Timed out after ${sec / 60} min. Retry resumes where it left off."
         fun stall(detail: String) = "No progress for 2 minutes ($detail). Retry resumes where it left off."
         fun offline(detail: String) = "Steam can't be reached ($detail). Retry when the phone is online."
@@ -320,10 +321,11 @@ object DownloadJobs {
     }
 
     /** A running job goes back to the front of the queue (Android stopped the work; it resumes later). */
-    fun requeueFront(q: QueueFile, id: Long, note: String): QueueFile {
+    fun requeueFront(q: QueueFile, id: Long, note: String, refundAttempt: Boolean = false): QueueFile {
         val j = q.job(id) ?: return q
         val front = (q.jobs.filter { it.state == JobState.QUEUED }.minOfOrNull { it.queuedAt } ?: 0L) - 1
-        return put(q, j.copy(state = JobState.QUEUED, phase = null, slot = null, queuedAt = front, cancelRequested = false, note = note))
+        val attempts = if (refundAttempt) maxOf(0, j.attempts - 1) else j.attempts
+        return put(q, j.copy(state = JobState.QUEUED, phase = null, slot = null, queuedAt = front, cancelRequested = false, note = note, attempts = attempts))
     }
 
     // ---- views ---------------------------------------------------------------------------

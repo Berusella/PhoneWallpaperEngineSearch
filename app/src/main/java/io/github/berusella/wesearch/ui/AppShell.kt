@@ -48,18 +48,29 @@ enum class Tab(val label: String) { BROWSE("Browse"), FAVORITES("Favorites"), DO
 fun tabTag(t: Tab) = "tab-" + t.name.lowercase()
 
 /**
- * The tab screens with the bottom navigation: content under the status bar, the 52 dp nav
+ * The tab screens with the bottom navigation, and the app-wide banner on top when there is one: content under the status bar, the 52 dp nav
  * bar plus the navigation inset at the bottom. Edge to edge; dark only.
  */
 @Composable
-fun AppShell(tab: Tab, onTab: (Tab) -> Unit, modifier: Modifier = Modifier, downloadsBadge: Int = 0, content: @Composable () -> Unit) {
+fun AppShell(
+    tab: Tab,
+    onTab: (Tab) -> Unit,
+    modifier: Modifier = Modifier,
+    downloadsBadge: Int = 0,
+    /** The app-wide banner (offline, sign-in expired), above the tab's own content. */
+    banner: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
     Column(modifier.fillMaxSize().background(WeColors.bg)) {
-        Box(
+        Column(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.statusBars),
-        ) { content() }
+        ) {
+            banner?.invoke()
+            Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+        }
         BottomNav(tab, onTab, downloadsBadge)
     }
 }
