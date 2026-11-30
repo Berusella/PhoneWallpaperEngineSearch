@@ -1,4 +1,4 @@
-package io.github.berusella.wesearch.ui
+package io.github.berusella.wesearch.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,9 +53,12 @@ import androidx.compose.ui.unit.dp
 import io.github.berusella.wesearch.download.DownloadState
 import io.github.berusella.wesearch.download.WorkshopPaths
 import io.github.berusella.wesearch.steam.CodeKind
+import io.github.berusella.wesearch.steam.ConnState
 import io.github.berusella.wesearch.steam.SessionState
+import io.github.berusella.wesearch.ui.TopBar
+import io.github.berusella.wesearch.ui.We
 
-/** Everything the screen can ask for. Implemented by [MainActivity] on top of the repository. */
+/** Everything Settings can ask for. Implemented by [io.github.berusella.wesearch.ui.MainActivity] on top of the app graph. */
 class ScreenActions(
     val signIn: (username: String, password: CharArray, preferCode: Boolean) -> Unit,
     val submitCode: (String) -> Unit,
@@ -72,9 +75,14 @@ class ScreenActions(
     val clearLog: () -> Unit,
 )
 
+/**
+ * Settings: Account (the prototype's proven sign-in flow, moved here unchanged), Storage,
+ * Developer (download one item by ID, until the download queue in stage 5) and the log.
+ */
 @Composable
-fun MainScreen(
+fun SettingsScreen(
     version: String,
+    conn: ConnState,
     session: SessionState,
     download: DownloadState,
     logLines: List<String>,
@@ -83,6 +91,7 @@ fun MainScreen(
     storageGranted: Boolean,
     workshopRoot: String,
     actions: ScreenActions,
+    onBack: () -> Unit,
 ) {
     // Form state lives here, above the per-state branches, so going back from the approval
     // screen to the form keeps what was typed. The password is never saved to a bundle.
@@ -99,19 +108,18 @@ fun MainScreen(
             .fillMaxSize()
             .background(We.bg)
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .imePadding()
+            .imePadding(),
+    ) {
+    TopBar("Settings", onBack = onBack)
+    Column(
+        Modifier
+            .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = We.section, vertical = We.row),
         verticalArrangement = Arrangement.spacedBy(We.row),
     ) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text("WE Search", style = MaterialTheme.typography.titleLarge)
-            Spacer(Modifier.width(We.gutter))
-            Text("prototype 2 · $version", style = MaterialTheme.typography.bodySmall, color = We.text2)
-        }
-        Hairline()
-
-        Section("Steam") {
+        Section("Account") {
+            Text(connLine(conn), style = MaterialTheme.typography.bodyMedium, color = We.text2)
             SteamSection(
                 session = session,
                 username = username, onUsername = { username = it },
@@ -139,7 +147,7 @@ fun MainScreen(
         }
         Hairline()
 
-        Section("Download") {
+        Section("Developer: download by ID") {
             DownloadSection(
                 download = download,
                 itemText = itemText,
@@ -154,7 +162,20 @@ fun MainScreen(
 
         lastError?.let { Notice(it) }
         LogSection(logLines, actions)
+        Text("WE Search $version", style = MaterialTheme.typography.bodySmall, color = We.text2)
     }
+    }
+}
+
+/** One line about the connection above the account controls. */
+private fun connLine(conn: ConnState): String = when (conn) {
+    ConnState.Anonymous -> "Connected to Steam without an account. Browsing works; downloads need a sign-in."
+    is ConnState.SignedIn -> "Connected to Steam with your account."
+    is ConnState.Connecting -> "Connecting to Steam" + if (conn.attempt > 1) " (try ${conn.attempt})" else ""
+    is ConnState.Offline -> "Steam can't be reached right now: ${conn.reason}."
+    is ConnState.NeedsLogin -> "Browsing works without an account; sign in again to download."
+    is ConnState.SigningIn -> "Signing in. Browsing goes on meanwhile."
+    ConnState.Disconnected -> "Not connected to Steam."
 }
 
 @Composable

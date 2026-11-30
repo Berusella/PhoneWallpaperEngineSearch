@@ -179,6 +179,22 @@ fun QuickToggle(label: String, on: Boolean, onClick: () -> Unit, modifier: Modif
     }
 }
 
+/** The sort menu's button: current choice plus a caret; the label ellipsizes at [maxLabelWidth]. */
+@Composable
+fun SortChip(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, maxLabelWidth: androidx.compose.ui.unit.Dp = 140.dp) {
+    ChipFace(onClick = onClick, modifier = modifier, state = null) {
+        Text(
+            label,
+            style = WeType.body,
+            color = WeColors.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = maxLabelWidth),
+        )
+        Icon(WeIcons.dropDown, contentDescription = null, tint = WeColors.text2, modifier = Modifier.size(18.dp))
+    }
+}
+
 /**
  * Active filter chip: included = accent outline and "+", excluded = dashed red outline, "−"
  * and a struck label. Tapping removes it; the × says so.

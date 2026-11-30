@@ -52,7 +52,8 @@ fun WorkshopTile(
     favorite: Boolean,
     downloaded: Boolean,
     onClick: () -> Unit,
-    onFavorite: () -> Unit,
+    /** Null hides the heart (favorites are not wired yet in Browse). */
+    onFavorite: (() -> Unit)?,
     modifier: Modifier = Modifier,
     image: @Composable BoxScope.() -> Unit = { ThumbPlaceholder(Modifier.matchParentSize()) },
 ) {
@@ -65,7 +66,7 @@ fun WorkshopTile(
                 .background(WeColors.surface2),
         ) {
             image()
-            HeartButton(favorite, onFavorite, Modifier.align(Alignment.TopEnd))
+            if (onFavorite != null) HeartButton(favorite, onFavorite, Modifier.align(Alignment.TopEnd))
             if (downloaded) DownloadedMark(withWord = density != RecordLine.Density.G3, modifier = Modifier.align(Alignment.BottomStart))
         }
         Column(

@@ -4,7 +4,9 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -12,21 +14,24 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.getValue
+import androidx.activity.viewModels
 import androidx.compose.runtime.mutableStateOf
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.berusella.wesearch.BuildConfig
 import io.github.berusella.wesearch.WeApp
 import io.github.berusella.wesearch.download.StorageAccess
-import io.github.berusella.wesearch.download.WorkshopPaths
 import io.github.berusella.wesearch.log.AppLog
+import io.github.berusella.wesearch.ui.browse.BrowseViewModel
+import io.github.berusella.wesearch.ui.settings.ScreenActions
 import io.github.berusella.wesearch.ui.theme.WeTheme
+import weworkshop.steam.WorkshopItem
 
 /**
- * The only activity. It wires the repository's state into [MainScreen] and turns screen
- * actions into repository calls or Android intents; no Steam logic lives here.
- * Configuration changes (rotation, keyboard) are handled in place (see the manifest),
- * and the session lives in [WeApp], so nothing restarts.
+ * The only activity. It wires the app graph's state into [AppRoot] and turns screen actions
+ * into graph calls or Android intents; no Steam logic lives here. Configuration changes
+ * (rotation, keyboard) are handled in place (see the manifest), and the connection lives in
+ * the process ([io.github.berusella.wesearch.AppGraph]), so nothing restarts.
  */
 class MainActivity : ComponentActivity() {
     private val storageGranted = mutableStateOf(false)
@@ -36,11 +41,20 @@ class MainActivity : ComponentActivity() {
             AppLog.i("Notification permission: ${if (granted) "granted" else "denied"}")
         }
 
+    private val browse: BrowseViewModel by viewModels {
+        viewModelFactory {
+            initializer {
+                val graph = WeApp.graph(this@MainActivity)
+                BrowseViewModel(graph.catalog, graph.connection.link)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val repo = (application as WeApp).repository
-        repo.start()
+        val graph = WeApp.graph(this)
+        graph.start()
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -48,43 +62,45 @@ class MainActivity : ComponentActivity() {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
-        val workshopRoot = WorkshopPaths.rootDir(StorageAccess.downloadsDir()).path
-        val actions = ScreenActions(
-            signIn = repo::signIn,
-            submitCode = repo::submitCode,
-            cancelSignIn = repo::cancelSignIn,
-            useCodeInstead = repo::useCodeInstead,
-            retrySavedLogin = repo::signInWithSavedLogin,
-            signOut = repo::signOut,
+        val conn = graph.connection
+        val settingsActions = ScreenActions(
+            signIn = conn::signIn,
+            submitCode = conn::submitCode,
+            cancelSignIn = conn::cancelSignIn,
+            useCodeInstead = conn::useCodeInstead,
+            retrySavedLogin = conn::retrySavedLogin,
+            signOut = graph::signOut,
             openSteamApp = ::openSteamApp,
             openStorageSettings = ::openStorageSettings,
-            startDownload = repo::startDownload,
-            cancelDownload = repo::cancelDownload,
-            deleteFolder = repo::deleteItemFolder,
+            startDownload = graph.download::start,
+            cancelDownload = graph.download::cancel,
+            deleteFolder = graph.download::deleteItemFolder,
             copyLog = ::copyLog,
             clearLog = AppLog::clear,
         )
 
         setContent {
-            val session by repo.session.collectAsStateWithLifecycle()
-            val download by repo.download.collectAsStateWithLifecycle()
-            val lines by AppLog.lines.collectAsStateWithLifecycle()
-            val lastError by repo.lastError.collectAsStateWithLifecycle()
-            val signingIn by repo.signingIn.collectAsStateWithLifecycle()
             WeTheme {
-                MainScreen(
-                    version = BuildConfig.VERSION_NAME,
-                    session = session,
-                    download = download,
-                    logLines = lines,
-                    lastError = lastError,
-                    signingIn = signingIn,
+                AppRoot(
+                    graph = graph,
+                    browse = browse,
+                    settingsActions = settingsActions,
                     storageGranted = storageGranted.value,
-                    workshopRoot = workshopRoot,
-                    actions = actions,
+                    onOpenSteam = ::openOnSteam,
                 )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        WeApp.graph(this).connection.setUiActive(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        browse.saveNow()
+        WeApp.graph(this).connection.setUiActive(false)
     }
 
     override fun onResume() {
@@ -98,6 +114,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private var loggedStorage = false
+
+    private fun openOnSteam(item: WorkshopItem) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.steamUrl)))
+        } catch (_: ActivityNotFoundException) {
+            toast("No app can open the Steam page")
+        }
+    }
 
     private fun openStorageSettings() {
         AppLog.i("Opening the All files access setting")

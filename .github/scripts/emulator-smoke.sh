@@ -6,7 +6,11 @@ set -u
 adb logcat -c || true
 ./gradlew --no-daemon :app:connectedDebugAndroidTest
 code=$?
+# BrowseSmokeTest leaves a real screenshot of the Browse grid (live anonymous data) here.
+adb pull /data/local/tmp/emu-browse.png emu-browse.png || echo "no Browse screenshot (test skipped or failed before it)"
 adb logcat -d -v time > emulator-logcat.txt || true
 echo "----- logcat: WeSmoke / WeSearch / crashes -----"
 grep -E ' (I|W|E)/(WeSmoke|WeSearch)|E/AndroidRuntime' emulator-logcat.txt | tail -n 400 || true
+echo "----- smoke summary -----"
+grep -E 'WeSmoke.*(browse:|BROWSE SMOKE|anonymous queryFiles|anonymous logon)' emulator-logcat.txt || true
 exit $code
