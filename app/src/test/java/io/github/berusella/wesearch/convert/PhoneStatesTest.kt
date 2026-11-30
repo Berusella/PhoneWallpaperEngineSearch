@@ -76,5 +76,6 @@ class PhoneStatesTest {
         assertEquals("Quarter · 960 × 540", PhoneStates.optionLine(Quality.QUARTER, big, 2280))
         assertEquals("Auto · Half, 3840 × 2160", PhoneStates.optionLine(Quality.AUTO, Size(7680, 4320), 2280))
         assertEquals("Half", PhoneStates.optionLine(Quality.HALF, null, 2280))
+        assertEquals("Auto", PhoneStates.optionLine(Quality.AUTO, null, 2280))
     }
 }

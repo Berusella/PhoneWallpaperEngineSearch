@@ -61,7 +61,8 @@ object PhoneStates {
         val d = Quality.divisorFor(q, largest, screenLongEdge)
         val size = largest?.let { weworkshop.mpkg.Pixels.reduce(it, d) }?.let { "${it.width} × ${it.height}" }
         return when (q) {
-            Quality.AUTO -> "Auto" + " · " + Quality.ofDivisor(d).label + (size?.let { ", $it" } ?: "")
+            // Until the scene is read Auto can't say what it picks.
+            Quality.AUTO -> if (size == null) "Auto" else "Auto · ${Quality.ofDivisor(d).label}, $size"
             else -> q.label + (size?.let { " · $it" } ?: "")
         }
     }

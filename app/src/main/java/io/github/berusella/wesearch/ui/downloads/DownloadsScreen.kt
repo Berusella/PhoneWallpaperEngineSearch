@@ -477,6 +477,12 @@ private fun LibraryRow(e: LibraryEntry, job: Job?, phone: PhoneState?, actions: 
         RecordLine.formatBytes(e.size).takeIf { it.isNotEmpty() },
         e.completedAt?.let { io.github.berusella.wesearch.logic.DetailText.formatDate(it / 1000) }?.takeIf { it.isNotEmpty() },
     )
+    val convertActions = ConvertActions(
+        onConvert = { actions.onConvert(e) },
+        onCancel = { actions.onCancelConvert(e.id) },
+        onOpen = actions.onOpenConverted,
+        onDelete = onDeleteConverted,
+    )
     DownloadRow(
         DownloadRowModel(title = e.title.ifBlank { "Item ${e.id}" }, state = word, stateKind = kind, meta = meta, progress = null),
         modifier = Modifier.testTag(DL_LIB_ROW_TAG),
@@ -490,22 +496,12 @@ private fun LibraryRow(e: LibraryEntry, job: Job?, phone: PhoneState?, actions: 
             e.phoneNote?.let { Text(it, style = WeType.caption, color = WeColors.warn) }
             (e.importPath ?: e.dirPath).let { PathLine(it, actions.onCopyPath) }
             // A Scene: the way to the phone (Video rows are imported as they are).
-            if (phone != null && !active) {
-                PhoneConvertBlock(
-                    phone,
-                    ConvertActions(
-                        onConvert = { actions.onConvert(e) },
-                        onCancel = { actions.onCancelConvert(e.id) },
-                        onOpen = actions.onOpenConverted,
-                        onDelete = onDeleteConverted,
-                    ),
-                    Modifier.padding(top = 4.dp),
-                    id = e.id,
-                )
-            }
+            if (phone != null && !active) PhoneConvertBlock(phone, convertActions, Modifier.padding(top = 4.dp), id = e.id, showActions = false)
         },
     ) {
         FlowRow {
+            // A Scene's conversion actions first, in the same row as the item's (one block of buttons).
+            if (phone != null && !active) io.github.berusella.wesearch.ui.convert.PhoneConvertButtons(phone, convertActions)
             if (e.state == LibraryEntry.State.INCOMPLETE && !active) {
                 WeButton("Resume", onClick = { actions.onResume(e) }, kind = WeButtonKind.TEXT, textColor = WeColors.accent)
             }

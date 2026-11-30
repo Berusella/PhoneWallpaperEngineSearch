@@ -125,7 +125,7 @@ fun DownloadBox(state: DlButton, actions: DownloadBoxActions, modifier: Modifier
                     Hint("Import this in the Wallpaper Engine app. ${DetailText.SILENT_NOTE}")
                 } else {
                     // A Scene: Wallpaper Engine on the phone imports the converted .mpkg, not the folder.
-                    PhoneConvertBlock(phone, actions.convert, Modifier.padding(top = 2.dp), id = itemId)
+                    PhoneConvertBlock(phone, actions.convert, Modifier.padding(top = 2.dp), id = itemId, prominent = true)
                     if (phone is PhoneState.Converted) Hint("Import the converted file in the Wallpaper Engine app. ${DetailText.SILENT_NOTE}")
                 }
             }

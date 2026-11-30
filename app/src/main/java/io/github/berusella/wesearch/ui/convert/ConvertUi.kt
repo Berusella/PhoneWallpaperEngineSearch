@@ -75,16 +75,27 @@ class ConvertActions(
  * inside a Downloads row or the detail screen's box, without a frame of its own.
  */
 @Composable
-fun PhoneConvertBlock(state: PhoneState, actions: ConvertActions, modifier: Modifier = Modifier, id: Long = 0) {
+fun PhoneConvertBlock(
+    state: PhoneState,
+    actions: ConvertActions,
+    modifier: Modifier = Modifier,
+    id: Long = 0,
+    /** False when the caller puts [PhoneConvertButtons] into its own action row (Downloads rows). */
+    showActions: Boolean = true,
+    /** The detail screen: "Convert for phone" is the next step there, so a full-width primary button. */
+    prominent: Boolean = false,
+) {
     Column(modifier.fillMaxWidth().testTag(convertTag(id)), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         when (state) {
             PhoneState.NotConverted -> {
                 Text("Wallpaper Engine on the phone imports a Scene only after it is converted.", style = WeType.caption, color = WeColors.text2)
-                Actions {
+                if (prominent) {
                     WeButton(
-                        "Convert for phone", onClick = actions.onConvert, kind = WeButtonKind.TEXT, textColor = WeColors.accent,
-                        modifier = Modifier.testTag(CONVERT_BUTTON_TAG),
+                        "Convert for phone", onClick = actions.onConvert, kind = WeButtonKind.PRIMARY,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag(CONVERT_BUTTON_TAG),
                     )
+                } else if (showActions) {
+                    Actions { PhoneConvertButtons(state, actions) }
                 }
             }
             PhoneState.Queued -> {
@@ -107,11 +118,7 @@ fun PhoneConvertBlock(state: PhoneState, actions: ConvertActions, modifier: Modi
                 Box(Modifier.testTag(CONVERT_STATE_TAG)) { StateWord(state.summary, WeColors.ok, WeIcons.check) }
                 Text(state.path, style = WeType.mono, color = WeColors.text2)
                 for (n in state.notes) Text(n, style = WeType.caption, color = WeColors.text2)
-                Actions {
-                    WeButton("Open in Wallpaper Engine", onClick = { actions.onOpen(state) }, kind = WeButtonKind.TEXT, textColor = WeColors.accent)
-                    WeButton("Convert again", onClick = actions.onConvert, kind = WeButtonKind.TEXT)
-                    WeButton("Delete converted file", onClick = actions.onDelete, kind = WeButtonKind.DANGER)
-                }
+                if (showActions) Actions { PhoneConvertButtons(state, actions) }
             }
             is PhoneState.Failed -> {
                 Box(Modifier.testTag(CONVERT_STATE_TAG)) { StateWord("Conversion failed", WeColors.warn, WeIcons.warning) }
@@ -119,12 +126,30 @@ fun PhoneConvertBlock(state: PhoneState, actions: ConvertActions, modifier: Modi
                 state.previous?.let { p ->
                     Text("The earlier file is still there: ${p.summary.removePrefix("Converted · ")}.", style = WeType.caption, color = WeColors.text2)
                 }
-                Actions {
-                    WeButton("Try again", onClick = actions.onConvert, kind = WeButtonKind.TEXT, textColor = WeColors.accent, modifier = Modifier.testTag(CONVERT_BUTTON_TAG))
-                    state.previous?.let { p -> WeButton("Open in Wallpaper Engine", onClick = { actions.onOpen(p) }, kind = WeButtonKind.TEXT) }
-                }
+                if (showActions) Actions { PhoneConvertButtons(state, actions) }
             }
         }
+    }
+}
+
+/** The text actions of [state] (Queued and Converting have Cancel on their state line instead). */
+@Composable
+fun PhoneConvertButtons(state: PhoneState, actions: ConvertActions) {
+    when (state) {
+        PhoneState.NotConverted -> WeButton(
+            "Convert for phone", onClick = actions.onConvert, kind = WeButtonKind.TEXT, textColor = WeColors.accent,
+            modifier = Modifier.testTag(CONVERT_BUTTON_TAG),
+        )
+        is PhoneState.Converted -> {
+            WeButton("Open in Wallpaper Engine", onClick = { actions.onOpen(state) }, kind = WeButtonKind.TEXT, textColor = WeColors.accent)
+            WeButton("Convert again", onClick = actions.onConvert, kind = WeButtonKind.TEXT)
+            WeButton("Delete converted file", onClick = actions.onDelete, kind = WeButtonKind.DANGER)
+        }
+        is PhoneState.Failed -> {
+            WeButton("Try again", onClick = actions.onConvert, kind = WeButtonKind.TEXT, textColor = WeColors.accent, modifier = Modifier.testTag(CONVERT_BUTTON_TAG))
+            state.previous?.let { p -> WeButton("Open in Wallpaper Engine", onClick = { actions.onOpen(p) }, kind = WeButtonKind.TEXT) }
+        }
+        else -> Unit
     }
 }
 

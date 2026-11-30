@@ -236,6 +236,8 @@ class ConvertSmokeTest {
             if (diffs != 0) throw AssertionError("$diffs pixel bytes differ")
 
             // ---- Open in Wallpaper Engine: not installed here, so the Import File hint
+            // The "Converting for the phone" toast sits over the list's bottom; wait for it to go first.
+            compose.waitUntil(timeoutMillis = 15_000) { compose.onAllNodes(hasText("Converting for the phone")).fetchSemanticsNodes().isEmpty() }
             compose.onNode(hasText("Open in Wallpaper Engine")).performScrollTo().performClick()
             compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodes(hasText("tap Import File", substring = true)).fetchSemanticsNodes().isNotEmpty() }
             say("convert: Open in Wallpaper Engine -> ${lastLog("Open in Wallpaper Engine")}")
