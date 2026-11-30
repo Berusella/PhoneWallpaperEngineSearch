@@ -72,8 +72,8 @@ class PreviewAnimationSmokeTest {
         val still2 = crop(ui.takeScreenshot(), rect)
         say("gif: before the tap, frames 700 ms apart differ in ${diff(still1, still2)} sampled pixels (expected 0)")
 
-        // Tap the middle of the picture.
-        ui.executeShellCommand("input tap ${rect.centerX()} ${rect.centerY()}").close()
+        // Tap the middle of the picture (a real touch event; no Compose test call after this).
+        tap(ui, rect.exactCenterX(), rect.exactCenterY())
         val t0 = System.currentTimeMillis()
         while (System.currentTimeMillis() - t0 < 30_000 && newLines().none { it.contains("Preview animation") }) Thread.sleep(200)
         val animLine = newLines().lastOrNull { it.contains("Preview animation") } ?: "(no animation line)"
@@ -91,7 +91,7 @@ class PreviewAnimationSmokeTest {
         if (moving == 0) throw AssertionError("the preview did not animate after the tap; $animLine")
 
         // Tap again: it stops on the still picture.
-        ui.executeShellCommand("input tap ${rect.centerX()} ${rect.centerY()}").close()
+        tap(ui, rect.exactCenterX(), rect.exactCenterY())
         Thread.sleep(1_500)
         val s1 = crop(ui.takeScreenshot(), rect)
         Thread.sleep(700)
@@ -99,6 +99,19 @@ class PreviewAnimationSmokeTest {
         val after = diff(s1, s2)
         say("gif: after the second tap, frames differ in $after sampled pixels (stopped: ${after == 0})")
         if (after != 0) throw AssertionError("the preview kept moving after the second tap")
+    }
+
+    /** A finger tap at screen coordinates, injected and waited for. */
+    private fun tap(ui: android.app.UiAutomation, x: Float, y: Float) {
+        val t = android.os.SystemClock.uptimeMillis()
+        val down = android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, x, y, 0)
+        down.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+        val up = android.view.MotionEvent.obtain(t, t + 60, android.view.MotionEvent.ACTION_UP, x, y, 0)
+        up.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+        val ok = ui.injectInputEvent(down, true) && ui.injectInputEvent(up, true)
+        down.recycle()
+        up.recycle()
+        say("gif: tap at ($x, $y) injected: $ok")
     }
 
     private fun crop(full: Bitmap, r: Rect): Bitmap {
