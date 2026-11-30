@@ -20,6 +20,7 @@ import io.github.berusella.wesearch.WeApp
 import io.github.berusella.wesearch.download.StorageAccess
 import io.github.berusella.wesearch.download.WorkshopPaths
 import io.github.berusella.wesearch.log.AppLog
+import io.github.berusella.wesearch.ui.theme.WeTheme
 
 /**
  * The only activity. It wires the repository's state into [MainScreen] and turns screen
