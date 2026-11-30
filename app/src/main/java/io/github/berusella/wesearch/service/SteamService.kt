@@ -34,10 +34,14 @@ class SteamService : Service() {
     private val scope = MainScope()
     private var watcher: Job? = null
 
+    /** The newest start request; stopSelf(startId) leaves the service running when a newer one came in. */
+    @Volatile private var lastStartId = 0
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val repo = (application as WeApp).graph
+        lastStartId = startId
         if (intent?.action == ACTION_CANCEL) {
             AppLog.i("Cancel all tapped in the notification")
             repo.cancelAll()
@@ -57,8 +61,12 @@ class SteamService : Service() {
             watcher = scope.launch {
                 repo.foreground.collect { st ->
                     if (st == null) {
+                        // A short job (a small conversion) can end and another start in quick succession:
+                        // stopSelf() would also drop a start request still on its way, and Android then
+                        // kills the app because that request never reached startForeground. Stop only
+                        // when no newer request came in.
                         ServiceCompat.stopForeground(this@SteamService, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                        stopSelf()
+                        stopSelf(lastStartId)
                     } else if (canNotify()) {
                         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, build(st))
                     }
