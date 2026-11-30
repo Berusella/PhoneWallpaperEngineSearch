@@ -90,14 +90,18 @@ fun WorkshopTile(
     }
 }
 
-/** List layout row: 64 dp picture, 2-line title, record line, heart at the end; hairline below. */
+/**
+ * List layout row: 64 dp picture, 2-line title, record line (type, resolution, size, subs,
+ * rating; wraps whole tokens), heart at the end; hairline below. A null [onFavorite] hides
+ * the heart and gives its room to the text.
+ */
 @Composable
 fun WorkshopListRow(
     item: WorkshopItem,
     favorite: Boolean,
     downloaded: Boolean,
     onClick: () -> Unit,
-    onFavorite: () -> Unit,
+    onFavorite: (() -> Unit)?,
     modifier: Modifier = Modifier,
     image: @Composable BoxScope.() -> Unit = { ThumbPlaceholder(Modifier.matchParentSize()) },
 ) {
@@ -122,7 +126,7 @@ fun WorkshopListRow(
             Column(
                 Modifier
                     .weight(1f)
-                    .padding(start = WeSpacing.row),
+                    .padding(start = WeSpacing.row, end = if (onFavorite == null) WeSpacing.row else 0.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
@@ -134,7 +138,7 @@ fun WorkshopListRow(
                 )
                 RecordLineView(item, RecordLine.Density.LIST)
             }
-            HeartButton(favorite, onFavorite, plain = true)
+            if (onFavorite != null) HeartButton(favorite, onFavorite, plain = true)
         }
         HorizontalDivider(thickness = WeSpacing.hairline, color = WeColors.line)
     }

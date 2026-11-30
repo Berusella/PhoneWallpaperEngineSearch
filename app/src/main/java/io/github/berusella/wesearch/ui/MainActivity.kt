@@ -45,7 +45,7 @@ class MainActivity : ComponentActivity() {
         viewModelFactory {
             initializer {
                 val graph = WeApp.graph(this@MainActivity)
-                BrowseViewModel(graph.catalog, graph.connection.link)
+                BrowseViewModel(graph.catalog, graph.connection.link, graph.browseStores, log = AppLog::i)
             }
         }
     }

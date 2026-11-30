@@ -2,15 +2,25 @@ package io.github.berusella.wesearch.ui.browse
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.berusella.wesearch.data.AppSettings
+import io.github.berusella.wesearch.data.BrowseStores
+import io.github.berusella.wesearch.logic.ActiveChips
+import io.github.berusella.wesearch.logic.BrowseLayout
 import io.github.berusella.wesearch.logic.DEFAULT_GROUPS
+import io.github.berusella.wesearch.logic.FilterDraft
 import io.github.berusella.wesearch.logic.FilterState
 import io.github.berusella.wesearch.logic.Filters
+import io.github.berusella.wesearch.logic.Preset
+import io.github.berusella.wesearch.logic.Presets
 import io.github.berusella.wesearch.logic.QuickToggles
+import io.github.berusella.wesearch.logic.RawFilterState
 import io.github.berusella.wesearch.logic.SortMenu
 import io.github.berusella.wesearch.steam.BrowseResults
 import io.github.berusella.wesearch.steam.CatalogRepository
 import io.github.berusella.wesearch.steam.LinkState
 import io.github.berusella.wesearch.steam.ResultsPager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,13 +29,21 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Browse: the committed filter, the search field's text, and the results ([ResultsPager]).
- * Survives tab switches and the detail screen (the activity handles rotation itself).
+ * Browse: the committed filter, the search field's text, the results ([ResultsPager]), the
+ * filter sheet's draft, presets and the layout. Survives tab switches and the detail screen
+ * (the activity handles rotation itself).
+ *
+ * The filter, presets and settings are small files read once here, before the first frame,
+ * so a cold start shows the saved filter and layout at once; the results cache (bigger) is
+ * read in the background and put on screen if it belongs to that filter.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class BrowseViewModel(
     private val catalog: CatalogRepository,
     val link: StateFlow<LinkState>,
+    private val stores: BrowseStores? = null,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val log: (String) -> Unit = {},
 ) : ViewModel() {
     private val _filter = MutableStateFlow(Filters.DEFAULT_STATE)
     val filter: StateFlow<FilterState> = _filter.asStateFlow()
@@ -45,16 +63,44 @@ class BrowseViewModel(
     private val _queryGeneration = MutableStateFlow(0)
     val queryGeneration: StateFlow<Int> = _queryGeneration.asStateFlow()
 
+    private val _settings = MutableStateFlow(AppSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    private val _presets = MutableStateFlow<List<Preset>>(emptyList())
+    val presets: StateFlow<List<Preset>> = _presets.asStateFlow()
+
+    private val draftHolder = FilterDraft(DEFAULT_GROUPS)
+
+    /** The filter sheet's working copy; null while the sheet is closed. */
+    val draft: StateFlow<FilterState?> = draftHolder.state
+
+    /** File writes, one at a time and in order. */
+    private val io = Dispatchers.IO.limitedParallelism(1)
+
     @Volatile private var firstVisible = 0
     private var debounceJob: Job? = null
     private var saveJob: Job? = null
 
     init {
+        val saved = stores?.let { s ->
+            _settings.value = guard("settings.json") { s.settings.load() } ?: AppSettings()
+            _presets.value = guard("presets.json") { s.presets.load() } ?: emptyList()
+            guard("filters.json") { s.filters.load() }
+        }
+        if (saved != null) {
+            _filter.value = saved
+            _search.value = saved.q
+        }
         viewModelScope.launch {
             val cache = catalog.loadResults()
-            val f = cache?.filter?.let { Filters.sanitizeState(it, DEFAULT_GROUPS) } ?: Filters.DEFAULT_STATE
-            _filter.value = f
-            _search.value = f.q
+            val f = saved
+                ?: (stores?.filters?.fromLegacy(cache?.filter) ?: cache?.filter?.let { Filters.sanitizeState(Filters.migrateSavedState(it), DEFAULT_GROUPS) })
+                    ?.also { persistFilter(it) } // carried over from the stage 2 results cache
+                ?: Filters.DEFAULT_STATE
+            if (f != _filter.value) {
+                _filter.value = f
+                _search.value = f.q
+            }
             if (cache != null && pager.restore(cache, f)) {
                 firstVisible = cache.firstVisible
                 _restoreScroll.value = cache.firstVisible
@@ -74,6 +120,15 @@ class BrowseViewModel(
         }
     }
 
+    private inline fun <T> guard(name: String, block: () -> T): T? = try {
+        block()
+    } catch (e: Exception) {
+        log("$name could not be loaded (${e.javaClass.simpleName}); using the defaults")
+        null
+    }
+
+    // ---- search, sort, quick toggles, chips ----------------------------------------------
+
     fun onSearchChange(text: String) {
         _search.value = text.take(Filters.MAX_QUERY)
         debounceJob?.cancel()
@@ -89,7 +144,10 @@ class BrowseViewModel(
         val q = _search.value
         val f = _filter.value
         if (q.trim() == f.q.trim()) {
-            if (q != f.q) _filter.value = f.copy(q = q)
+            if (q != f.q) {
+                _filter.value = f.copy(q = q)
+                persistFilter(_filter.value)
+            }
             return
         }
         commit(f.copy(q = q))
@@ -107,7 +165,17 @@ class BrowseViewModel(
         commit(r.state, fromQuick = true)
     }
 
+    fun onRemoveChip(chip: ActiveChips.Chip) = commit(ActiveChips.remove(_filter.value, chip))
+
+    /** The bar's (and the empty state's) Clear all: no tags, no search text, default sort. */
+    fun clearAll() {
+        debounceJob?.cancel()
+        _search.value = ""
+        commit(Filters.emptyState())
+    }
+
     fun resetToDefaults() {
+        debounceJob?.cancel()
         _search.value = ""
         commit(Filters.DEFAULT_STATE)
     }
@@ -117,9 +185,103 @@ class BrowseViewModel(
         var s = Filters.normalizeState(next)
         if (!fromQuick) s = QuickToggles.dropStalePrev(before, s)
         _filter.value = s
+        if (s.q != before.q) {
+            debounceJob?.cancel()
+            _search.value = s.q
+        }
+        persistFilter(s)
         if (Filters.queryKey(s) != Filters.queryKey(before)) _queryGeneration.value++
         pager.show(s)
     }
+
+    private fun persistFilter(s: FilterState) {
+        val store = stores?.filters ?: return
+        viewModelScope.launch(io) {
+            try {
+                store.save(s)
+            } catch (e: Exception) {
+                log("Could not save filters.json: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    // ---- filter sheet --------------------------------------------------------------------
+
+    fun openSheet() = draftHolder.open(_filter.value)
+
+    fun onDraftTag(key: String) = draftHolder.cycle(key)
+
+    fun onDraftMatch(match: String) = draftHolder.setMatch(match)
+
+    fun onDraftClearAll() = draftHolder.clearAll()
+
+    fun onDraftDefaults() = draftHolder.resetToDefaults()
+
+    fun applySheet() {
+        draftHolder.apply()?.let { commit(it) }
+    }
+
+    fun closeSheet() = draftHolder.cancel()
+
+    fun setShowWebApp(on: Boolean) = updateSettings { it.copy(showWebApp = on) }
+
+    // ---- presets -------------------------------------------------------------------------
+
+    /** Saves the sheet's draft (or the committed filter) under [name]; an existing name is replaced. */
+    fun savePreset(name: String) {
+        val state = Filters.normalizeState(draftHolder.state.value ?: _filter.value)
+        val list = _presets.value
+        var id = java.lang.Long.toString(clock(), 36)
+        while (list.any { it.id == id }) id += "x"
+        val next = Presets.savePreset(list, name, state, id)
+        if (next !== list) setPresets(next)
+    }
+
+    fun renamePreset(id: String, name: String) = setPresets(Presets.renamePreset(_presets.value, id, name))
+
+    fun deletePreset(id: String) = setPresets(Presets.deletePreset(_presets.value, id))
+
+    /** Closes the sheet (dropping the draft) and commits the preset's filter. */
+    fun applyPreset(id: String) {
+        val p = _presets.value.firstOrNull { it.id == id } ?: return
+        draftHolder.cancel()
+        val next = Filters.sanitizeState(RawFilterState.of(p.state), DEFAULT_GROUPS)
+        debounceJob?.cancel()
+        _search.value = next.q
+        commit(next)
+    }
+
+    private fun setPresets(list: List<Preset>) {
+        _presets.value = list
+        val store = stores?.presets ?: return
+        viewModelScope.launch(io) {
+            try {
+                store.save(list)
+            } catch (e: Exception) {
+                log("Could not save presets.json: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    // ---- layout and settings -------------------------------------------------------------
+
+    fun setLayout(layout: BrowseLayout) = updateSettings { it.copy(layout = layout.wire) }
+
+    private fun updateSettings(change: (AppSettings) -> AppSettings) {
+        val next = change(_settings.value)
+        if (next == _settings.value) return
+        _settings.value = next
+        val store = stores?.settings ?: return
+        viewModelScope.launch(io) {
+            try {
+                store.save(next)
+            } catch (e: Exception) {
+                log("Could not save settings.json: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    // ---- results -------------------------------------------------------------------------
 
     fun loadMore() = pager.loadMore()
 

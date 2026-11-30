@@ -25,7 +25,12 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -43,8 +48,10 @@ import weworkshop.steam.RecordLine
 enum class TriState { OFF, INCLUDE, EXCLUDE }
 
 /**
- * Filter-sheet tag row: box (empty / accent with check / red with a bar), name, Workshop
- * count. The name wraps and is never cut; the count stays on one line.
+ * Filter-sheet tag row: box (empty / accent with check / red with a bar), then the name with
+ * its Workshop count after it. Name and count wrap together and are never cut; a
+ * non-breaking space keeps the count with the last word, so "Ultrawide Standard Definition"
+ * takes two lines in a 160 dp column, not three. State is also spoken ("Included").
  */
 @Composable
 fun TriStateTagRow(name: String, count: Long?, state: TriState, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
@@ -53,37 +60,49 @@ fun TriStateTagRow(name: String, count: Long?, state: TriState, onClick: () -> U
         TriState.INCLUDE -> "Included"
         TriState.EXCLUDE -> "Excluded"
     }
+    val next = when (state) {
+        TriState.OFF -> "include"
+        TriState.INCLUDE -> "exclude"
+        TriState.EXCLUDE -> "turn off"
+    }
+    val nameColor = when (state) {
+        TriState.OFF -> if (enabled) WeColors.text else WeColors.text2
+        TriState.INCLUDE -> WeColors.accent
+        TriState.EXCLUDE -> WeColors.exc
+    }
+    val text = buildAnnotatedString {
+        withStyle(
+            SpanStyle(
+                color = nameColor,
+                fontWeight = if (state == TriState.INCLUDE) FontWeight.SemiBold else FontWeight.Normal,
+                textDecoration = if (state == TriState.EXCLUDE) TextDecoration.LineThrough else null,
+            ),
+        ) { append(name) }
+        if (count != null) {
+            append("\u00A0\u00A0")
+            withStyle(SpanStyle(color = WeColors.text2, fontSize = WeType.caption.fontSize, fontFeatureSettings = "tnum")) {
+                append(RecordLine.compactNumber(count))
+            }
+        }
+    }
     Row(
         modifier
             .fillMaxWidth()
             .heightIn(min = WeSpacing.target)
             .clip(WeShapes.control)
-            .clickable(enabled = enabled, role = Role.Checkbox, onClick = onClick)
-            .semantics { stateDescription = words }
-            // 12 + 20 (one body line) + 12 = 44 dp. Box and count sit on the first line, so a
-            // wrapped name (long resolution tags, large text) doesn't pull them to the middle.
+            .clickable(enabled = enabled, role = Role.Checkbox, onClickLabel = next, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                stateDescription = words
+                contentDescription = if (count != null) "$name, ${RecordLine.compactNumber(count)} items" else name
+            }
+            // 12 + 20 (one body line) + 12 = 44 dp. The box sits on the first line, so a
+            // wrapped name (long resolution tags, large text) doesn't pull it to the middle.
             .padding(horizontal = 4.dp, vertical = 12.dp),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(Modifier.padding(top = 1.dp)) { StateBox(state, size = 18) }
-        Text(
-            text = name,
-            style = if (state == TriState.INCLUDE) WeType.strong else WeType.body,
-            color = when (state) {
-                TriState.OFF -> if (enabled) WeColors.text else WeColors.text2
-                TriState.INCLUDE -> WeColors.accent
-                TriState.EXCLUDE -> WeColors.exc
-            },
-            textDecoration = if (state == TriState.EXCLUDE) TextDecoration.LineThrough else null,
-            modifier = Modifier.weight(1f),
-        )
-        if (count != null) {
-            Text(
-                RecordLine.compactNumber(count), style = WeType.captionNum, color = WeColors.text2, maxLines = 1, softWrap = false,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
+        Text(text = text, style = WeType.body, modifier = Modifier.weight(1f).clearAndSetSemantics { })
     }
 }
 
@@ -109,6 +128,10 @@ fun StateBox(state: TriState, size: Int) {
     }
 }
 
+/** Inner padding of a chip face and the gap between its parts (the bar's width arithmetic uses them). */
+val CHIP_PAD = 8.dp
+val CHIP_GAP = 6.dp
+
 /**
  * The 30 dp outlined face inside a 44 dp chip-like control (sort menu, quick toggles, active
  * chips, preset chips). [dashed] draws the exclusion outline.
@@ -122,6 +145,8 @@ private fun ChipFace(
     dashed: Boolean = false,
     role: Role = Role.Button,
     state: String? = null,
+    /** Replaces what the face's texts would say (chips: "Excluded Anime. Remove"). */
+    description: String? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
     Box(
@@ -129,11 +154,13 @@ private fun ChipFace(
             .height(WeSpacing.target)
             .clip(WeShapes.control)
             .clickable(role = role, onClick = onClick)
-            .then(if (state != null) Modifier.semantics { stateDescription = state } else Modifier),
+            .then(if (state != null) Modifier.semantics { stateDescription = state } else Modifier)
+            .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         Row(
             Modifier
+                .then(if (description != null) Modifier.clearAndSetSemantics { } else Modifier)
                 .height(WeSpacing.chipFace)
                 .drawBehind {
                     val stroke = 1.dp.toPx()
@@ -150,9 +177,9 @@ private fun ChipFace(
                         ),
                     )
                 }
-                .padding(horizontal = 10.dp),
+                .padding(horizontal = CHIP_PAD),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(CHIP_GAP),
             content = content,
         )
     }
@@ -200,12 +227,13 @@ fun SortChip(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, 
  * and a struck label. Tapping removes it; the × says so.
  */
 @Composable
-fun ActiveChip(label: String, excluded: Boolean, onRemove: () -> Unit, modifier: Modifier = Modifier) {
+fun ActiveChip(label: String, excluded: Boolean, onRemove: () -> Unit, modifier: Modifier = Modifier, description: String? = null) {
     ChipFace(
         onClick = onRemove,
         modifier = modifier,
         outline = if (excluded) WeColors.exc else WeColors.accent,
         dashed = excluded,
+        description = description ?: ((if (excluded) "Excluded " else "Included ") + label + ". Remove"),
     ) {
         Text(
             if (excluded) "−" else "+",
@@ -222,6 +250,63 @@ fun ActiveChip(label: String, excluded: Boolean, onRemove: () -> Unit, modifier:
             modifier = Modifier.widthIn(max = 200.dp),
         )
         Icon(WeIcons.close, contentDescription = "Remove", tint = WeColors.text2, modifier = Modifier.size(14.dp))
+    }
+}
+
+/** A chip that resets a setting (the Combine mode): neutral outline, label and ×. */
+@Composable
+fun ResetChip(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, description: String? = null) {
+    ChipFace(onClick = onClick, modifier = modifier, description = description ?: "$label. Reset") {
+        Text(label, style = WeType.body, color = WeColors.text, maxLines = 1)
+        Icon(WeIcons.close, contentDescription = null, tint = WeColors.text2, modifier = Modifier.size(14.dp))
+    }
+}
+
+/** A preset in the filter sheet's quick row: tap applies it. */
+@Composable
+fun PresetChip(name: String, onClick: () -> Unit, modifier: Modifier = Modifier, summary: String? = null) {
+    ChipFace(onClick = onClick, modifier = modifier, description = "Apply preset $name" + (summary?.let { ", $it" } ?: "")) {
+        Text(
+            name, style = WeType.body, color = WeColors.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 200.dp),
+        )
+    }
+}
+
+/**
+ * The bar's Filters button: 44 dp, outlined like a quiet button. When tags differ from the
+ * defaults it gets the accent outline and the number of changed tags; the untouched default
+ * state stays neutral, so the button never looks permanently active.
+ */
+@Composable
+fun FiltersButton(changed: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val on = changed > 0
+    Row(
+        modifier
+            .height(WeSpacing.target)
+            .clip(WeShapes.control)
+            .border(1.dp, if (on) WeColors.accent else WeColors.lineStrong, WeShapes.control)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = if (on) "Filters, $changed changed from the defaults" else "Filters"
+            }
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text("Filters", style = WeType.label, color = if (on) WeColors.accent else WeColors.text, maxLines = 1, modifier = Modifier.clearAndSetSemantics { })
+        if (on) {
+            Box(
+                Modifier
+                    .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                    .background(WeColors.accent, WeShapes.mark)
+                    .padding(horizontal = 4.dp)
+                    .clearAndSetSemantics { },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(changed.toString(), style = WeType.captionNum.copy(fontWeight = FontWeight.SemiBold), color = WeColors.accentInk, maxLines = 1)
+            }
+        }
     }
 }
 
@@ -246,6 +331,8 @@ fun WeButton(
     modifier: Modifier = Modifier,
     kind: WeButtonKind = WeButtonKind.FILLED,
     enabled: Boolean = true,
+    /** What a screen reader says instead of [text] ("Delete preset Phone"). */
+    description: String? = null,
 ) {
     val (bg, fg) = when (kind) {
         WeButtonKind.PRIMARY -> WeColors.accent to WeColors.accentInk
@@ -261,6 +348,7 @@ fun WeButton(
             .background(if (enabled) bg else bg.copy(alpha = bg.alpha * 0.45f))
             .then(if (kind == WeButtonKind.QUIET) Modifier.border(1.dp, WeColors.lineStrong, WeShapes.control) else Modifier)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier)
             .padding(horizontal = if (textual) 8.dp else 14.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -269,6 +357,7 @@ fun WeButton(
             style = if (kind == WeButtonKind.PRIMARY) WeType.strong else WeType.label,
             color = if (enabled) fg else fg.copy(alpha = 0.45f),
             textAlign = TextAlign.Center,
+            modifier = if (description != null) Modifier.clearAndSetSemantics { } else Modifier,
         )
     }
 }

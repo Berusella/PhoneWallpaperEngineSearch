@@ -41,7 +41,8 @@ fun DetailPlaceholder(item: WorkshopItem, onBack: () -> Unit, onOpenSteam: (Work
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars),
     ) {
-        TopBar(item.title.ifBlank { "Untitled" }, onBack = onBack)
+        // The title shows once, in full, below the picture; the bar only carries Back.
+        TopBar("", onBack = onBack)
         Column(
             Modifier
                 .fillMaxSize()

@@ -63,6 +63,17 @@ object WeIcons {
             "M3 3v8h8V3H3zm6 6H5V5h4v4zm-6 4v8h8v-8H3zm6 6H5v-4h4v4zm4-16v8h8V3h-8zm6 6h-4V5h4v4zm-6 4v8h8v-8h-8zm6 6h-4v-4h4v4z",
         )
     }
+    /** 3 x 3 squares: the 3-column grid layout. */
+    val grid3: ImageVector by lazy {
+        icon(
+            "grid3",
+            "M4 4h4v4H4V4zm6 0h4v4h-4V4zm6 0h4v4h-4V4zM4 10h4v4H4v-4zm6 0h4v4h-4v-4zm6 0h4v4h-4v-4zM4 16h4v4H4v-4zm6 0h4v4h-4v-4zm6 0h4v4h-4v-4z",
+        )
+    }
+    /** Rows with a small square: the list layout. */
+    val list: ImageVector by lazy {
+        icon("list", "M3 5h4v4H3V5zm6 1h12v2H9V6zM3 10h4v4H3v-4zm6 1h12v2H9v-2zM3 15h4v4H3v-4zm6 1h12v2H9v-2z")
+    }
     val openInNew: ImageVector by lazy {
         icon(
             "open_in_new",

@@ -6,6 +6,7 @@ import android.net.Network
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import `in`.dragonbra.javasteam.steam.steamclient.configuration.SteamConfiguration
+import io.github.berusella.wesearch.data.BrowseStores
 import io.github.berusella.wesearch.data.JsonStore
 import io.github.berusella.wesearch.download.SingleDownload
 import io.github.berusella.wesearch.log.AppLog
@@ -57,6 +58,9 @@ class AppGraph(private val context: Context) {
         resultsStore = JsonStore(File(context.filesDir, "results-cache.json"), CachedResults.serializer(), AppLog::i),
         log = AppLog::i,
     )
+
+    /** filters.json, presets.json, settings.json (Browse reads them once when it starts). */
+    val browseStores = BrowseStores.inDir(context.filesDir, AppLog::i)
 
     /** Non-null while something must survive in the background; drives the notification. */
     val foreground: StateFlow<ForegroundStatus?> =

@@ -1,13 +1,13 @@
 package io.github.berusella.wesearch.ui.browse
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,47 +24,55 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshState
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.berusella.wesearch.logic.ActiveChips
+import io.github.berusella.wesearch.logic.BrowseLayout
 import io.github.berusella.wesearch.logic.FilterState
+import io.github.berusella.wesearch.logic.Filters
 import io.github.berusella.wesearch.logic.QuickToggles
-import io.github.berusella.wesearch.logic.SortMenu
 import io.github.berusella.wesearch.steam.BrowseResults
 import io.github.berusella.wesearch.steam.LinkState
-import io.github.berusella.wesearch.ui.components.QuickToggle
-import io.github.berusella.wesearch.ui.components.SortChip
 import io.github.berusella.wesearch.ui.components.WeButton
 import io.github.berusella.wesearch.ui.components.WeButtonKind
 import io.github.berusella.wesearch.ui.components.WeIcons
+import io.github.berusella.wesearch.ui.components.WorkshopListRow
 import io.github.berusella.wesearch.ui.components.WorkshopTile
 import io.github.berusella.wesearch.ui.images.Thumb
 import io.github.berusella.wesearch.ui.images.Thumbnails
@@ -84,6 +91,10 @@ class BrowseActions(
     val onClearSearch: () -> Unit = {},
     val onSort: (String) -> Unit = {},
     val onQuick: (QuickToggles.Quick) -> Unit = {},
+    val onRemoveChip: (ActiveChips.Chip) -> Unit = {},
+    val onClearAll: () -> Unit = {},
+    val onOpenFilters: () -> Unit = {},
+    val onLayout: (BrowseLayout) -> Unit = {},
     val onLoadMore: () -> Unit = {},
     val onRetry: () -> Unit = {},
     val onRefresh: () -> Unit = {},
@@ -93,7 +104,7 @@ class BrowseActions(
 )
 
 /** Grid items before the first tile (the result count line). */
-private const val HEADER_ITEMS = 1
+const val HEADER_ITEMS = 1
 
 /** Ask for the next page when fewer than this many items are left below the viewport (plan: 9). */
 private const val PREFETCH_ITEMS = 9
@@ -102,8 +113,11 @@ const val BROWSE_GRID_TAG = "browse-grid"
 const val BROWSE_TILE_TAG = "browse-tile"
 
 /**
- * The Browse screen: search, the sort menu and the Mobile/Portrait toggles on top, then the
- * result count and a 3-column grid. Stateless: everything comes in as values, so the
+ * The Browse screen: the bar (search, layout, Filters; sort, Mobile, Portrait, chips) over
+ * the results in the chosen layout. The bar floats over the list and slides away on scroll
+ * down (a transform; nothing below it moves), back on scroll up; it stays at the top of the
+ * list, while the list is too short to scroll, while the search field has focus, and when
+ * there are no results. Stateless apart from that: everything comes in as values, so the
  * screenshot tests drive it with fake data.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -116,154 +130,105 @@ fun BrowseScreen(
     actions: BrowseActions,
     gridState: LazyGridState,
     modifier: Modifier = Modifier,
+    layout: BrowseLayout = BrowseLayout.G3,
+    bar: BarAutoHide = rememberBarAutoHide(),
     isDownloaded: (Long) -> Boolean = { false },
 ) {
-    Column(modifier.fillMaxSize().background(WeColors.bg)) {
-        BrowseBar(filter, search, actions)
-        val items = results.items
-        // Stays on screen (the count line scrolls away): the grid is the saved one.
-        if (items.isNotEmpty() && link is LinkState.Offline) OfflineBanner(actions.onRetry)
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                items.isNotEmpty() -> PullToRefreshBox(
-                    isRefreshing = results.refreshing && !results.restored,
-                    onRefresh = actions.onRefresh,
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    ResultsGrid(results, link, actions, gridState, isDownloaded)
-                }
-                results.error != null -> FirstLoadError(results.error, link, actions.onRetry)
-                results.loading || results.hasMore -> FirstLoad(link)
-                else -> EmptyResults(filter, actions)
+    val density = LocalDensity.current
+    val focus = LocalFocusManager.current
+    var searchFocused by remember { mutableStateOf(false) }
+    val focusedNow by rememberUpdatedState(searchFocused)
+    val items = results.items
+    val showBanner = items.isNotEmpty() && link is LinkState.Offline
+    var bannerPx by remember { mutableIntStateOf(0) }
+    val top: Dp = BAR_HEIGHT + if (showBanner) with(density) { bannerPx.toDp() } else 0.dp
+    val barPx = with(density) { BAR_HEIGHT.toPx() }
+
+    // Where the bar must stay: near the top (within its own height) or a list too short to scroll.
+    val pinned by remember(gridState) {
+        derivedStateOf {
+            (gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset < barPx) ||
+                (!gridState.canScrollForward && !gridState.canScrollBackward)
+        }
+    }
+    val keep = pinned || searchFocused || items.isEmpty()
+    LaunchedEffect(keep) { if (keep) bar.reset() }
+    val shift by animateFloatAsState(if (bar.hidden && !keep) 1f else 0f, tween(200), label = "bar")
+
+    // Only finger scrolls (drags and their flings) arrive here; the app's own jumps don't.
+    val connection = remember(bar, focus) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // A scroll outside the bar lets go of the search field, so focus never pins the bar.
+                if (focusedNow && available.y != 0f) focus.clearFocus()
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                bar.onScroll(-consumed.y)
+                return Offset.Zero
             }
         }
     }
-}
 
-@Composable
-private fun BrowseBar(filter: FilterState, search: String, actions: BrowseActions) {
-    val mobileOn = remember(filter) { QuickToggles.quickOn(filter, QuickToggles.Quick.MOBILE) }
-    val portraitOn = remember(filter) { QuickToggles.quickOn(filter, QuickToggles.Quick.PORTRAIT) }
-    Column(Modifier.fillMaxWidth().background(WeColors.bg)) {
-        SearchField(
-            text = search,
-            onChange = actions.onSearchChange,
-            onSubmit = actions.onSearchSubmit,
-            onClear = actions.onClearSearch,
-            modifier = Modifier.padding(start = WeSpacing.gutter, end = WeSpacing.gutter, top = 6.dp),
-        )
-        Row(
+    val error = results.error
+    Box(modifier.fillMaxSize().background(WeColors.bg).clipToBounds().nestedScroll(connection)) {
+        when {
+            items.isNotEmpty() -> {
+                val ptr = rememberPullToRefreshState()
+                val refreshing = results.refreshing && !results.restored
+                PullToRefreshBox(
+                    isRefreshing = refreshing,
+                    onRefresh = actions.onRefresh,
+                    state = ptr,
+                    modifier = Modifier.fillMaxSize(),
+                    indicator = { FlatIndicator(ptr, refreshing, Modifier.align(Alignment.TopCenter).padding(top = top)) },
+                ) {
+                    ResultsGrid(results, link, actions, gridState, layout, top, isDownloaded)
+                }
+            }
+            error != null -> Box(Modifier.padding(top = top)) { FirstLoadError(error, link, actions.onRetry) }
+            results.loading || results.hasMore -> Box(Modifier.padding(top = top)) { FirstLoad(link, layout) }
+            else -> Box(Modifier.padding(top = top)) { EmptyResults(filter, actions) }
+        }
+        Column(
             Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = WeSpacing.gutter),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .graphicsLayer { translationY = -shift * size.height },
         ) {
-            SortMenuButton(filter, actions.onSort)
-            QuickToggle("Mobile", on = mobileOn, onClick = { actions.onQuick(QuickToggles.Quick.MOBILE) })
-            QuickToggle("Portrait", on = portraitOn, onClick = { actions.onQuick(QuickToggles.Quick.PORTRAIT) })
-        }
-        HorizontalDivider(thickness = WeSpacing.hairline, color = WeColors.line)
-    }
-}
-
-/** 44 dp search field: icon, text (16 sp, as every input), clear button while there is text. */
-@Composable
-private fun SearchField(text: String, onChange: (String) -> Unit, onSubmit: () -> Unit, onClear: () -> Unit, modifier: Modifier = Modifier) {
-    val focus = LocalFocusManager.current
-    var focused by remember { mutableStateOf(false) }
-    // Back first leaves the field (plan: clear search focus before popping screens).
-    BackHandler(enabled = focused) { focus.clearFocus() }
-    BasicTextField(
-        value = text,
-        onValueChange = onChange,
-        singleLine = true,
-        textStyle = WeType.input.copy(color = WeColors.text),
-        cursorBrush = SolidColor(WeColors.accent),
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
-        keyboardActions = KeyboardActions(onSearch = {
-            onSubmit()
-            focus.clearFocus()
-        }),
-        modifier = modifier
-            .fillMaxWidth()
-            .height(WeSpacing.target)
-            .onFocusChanged { focused = it.isFocused }
-            .semantics { contentDescription = "Search wallpapers" },
-        decorationBox = { inner ->
-            Row(
-                Modifier
-                    .fillMaxSize()
-                    .background(WeColors.surface2, WeShapes.control)
-                    .padding(start = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(WeIcons.search, contentDescription = null, tint = WeColors.text2, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.weight(1f)) {
-                    if (text.isEmpty()) Text("Search wallpapers", style = WeType.input, color = WeColors.text2, maxLines = 1)
-                    inner()
-                }
-                if (text.isNotEmpty()) {
-                    Box(
-                        Modifier
-                            .size(WeSpacing.target)
-                            .clickable(onClick = onClear)
-                            .semantics { contentDescription = "Clear search" },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(WeIcons.close, contentDescription = null, tint = WeColors.text2, modifier = Modifier.size(18.dp))
-                    }
-                } else {
-                    Spacer(Modifier.width(12.dp))
-                }
-            }
-        },
-    )
-}
-
-/** One menu for sort and time range ("Popular this week", ...). */
-@Composable
-private fun SortMenuButton(filter: FilterState, onSort: (String) -> Unit) {
-    var open by rememberSaveable { mutableStateOf(false) }
-    val label = remember(filter.sort, filter.days) { SortMenu.label(filter) }
-    Box {
-        SortChip(label, onClick = { open = true }, modifier = Modifier.testTag("sort-menu"))
-        DropdownMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            shape = WeShapes.control,
-            containerColor = WeColors.surface2,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            border = BorderStroke(WeSpacing.hairline, WeColors.lineStrong),
-        ) {
-            val current = SortMenu.value(filter)
-            for (o in SortMenu.options(filter.q.isNotBlank(), filter.sort)) {
-                val selected = o.value == current
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            o.label,
-                            style = if (selected) WeType.strong else WeType.body,
-                            color = if (selected) WeColors.accent else WeColors.text,
-                        )
-                    },
-                    leadingIcon = {
-                        if (selected) Icon(WeIcons.check, contentDescription = "Selected", tint = WeColors.accent, modifier = Modifier.size(18.dp))
-                        else Spacer(Modifier.size(18.dp))
-                    },
-                    onClick = {
-                        open = false
-                        if (!selected) onSort(o.value)
-                    },
-                    modifier = Modifier.heightIn(min = WeSpacing.target),
-                )
-            }
+            BrowseBar(filter, search, layout, actions, onSearchFocus = { searchFocused = it })
+            // Stays on screen (the count line scrolls away): the grid is the saved one.
+            if (showBanner) OfflineBanner(actions.onRetry, Modifier.onSizeChanged { bannerPx = it.height })
         }
     }
 }
+
+/** Pull-to-refresh indicator without the default shadow (DESIGN.md: flat; only toast and pill float). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FlatIndicator(state: PullToRefreshState, refreshing: Boolean, modifier: Modifier) {
+    PullToRefreshDefaults.IndicatorBox(
+        state = state,
+        isRefreshing = refreshing,
+        modifier = modifier,
+        containerColor = WeColors.surface2,
+        elevation = 0.dp,
+    ) {
+        if (refreshing) {
+            CircularProgressIndicator(strokeWidth = 2.5.dp, color = WeColors.accent, modifier = Modifier.size(20.dp))
+        } else {
+            CircularProgressIndicator(
+                progress = { state.distanceFraction },
+                strokeWidth = 2.5.dp,
+                color = WeColors.accent,
+                trackColor = Color.Transparent,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+private fun tileType(layout: BrowseLayout) = "tile-" + layout.wire
 
 @Composable
 private fun ResultsGrid(
@@ -271,6 +236,8 @@ private fun ResultsGrid(
     link: LinkState,
     actions: BrowseActions,
     gridState: LazyGridState,
+    layout: BrowseLayout,
+    top: Dp,
     isDownloaded: (Long) -> Boolean,
 ) {
     val items = results.items
@@ -289,40 +256,54 @@ private fun ResultsGrid(
             .distinctUntilChanged()
             .collect { actions.onScrolled(maxOf(0, it - HEADER_ITEMS)) }
     }
+    val list = layout == BrowseLayout.LIST
+    val side = if (list) 0.dp else WeSpacing.gutter
     LazyVerticalGrid(
-        columns = GridCells.Fixed(3),
+        columns = GridCells.Fixed(layout.columns),
         state = gridState,
-        contentPadding = PaddingValues(start = WeSpacing.gutter, end = WeSpacing.gutter, bottom = WeSpacing.section),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        contentPadding = PaddingValues(start = side, end = side, top = top, bottom = WeSpacing.section),
+        horizontalArrangement = Arrangement.spacedBy(if (layout == BrowseLayout.G2) 6.dp else 4.dp),
         modifier = Modifier.fillMaxSize().testTag(BROWSE_GRID_TAG),
     ) {
         item(key = "count", span = { GridItemSpan(maxLineSpan) }, contentType = "count") {
-            CountLine(results, link)
+            CountLine(results, link, Modifier.padding(horizontal = if (list) WeSpacing.row else 4.dp))
         }
-        items(items, key = { it.id }, contentType = { "tile" }) { item ->
-            WorkshopTile(
-                item = item,
-                density = RecordLine.Density.G3,
-                favorite = false,
-                downloaded = isDownloaded(item.id),
-                onClick = { actions.onOpen(item) },
-                onFavorite = null,
-                modifier = Modifier.testTag(BROWSE_TILE_TAG),
-                image = { Thumb(item.previewUrl, Thumbnails.GRID_SIZE, Modifier.matchParentSize()) },
-            )
+        items(items, key = { it.id }, contentType = { tileType(layout) }) { item ->
+            if (list) {
+                WorkshopListRow(
+                    item = item,
+                    favorite = false,
+                    downloaded = isDownloaded(item.id),
+                    onClick = { actions.onOpen(item) },
+                    onFavorite = null,
+                    modifier = Modifier.testTag(BROWSE_TILE_TAG),
+                    image = { Thumb(item.previewUrl, Thumbnails.LIST_SIZE, Modifier.matchParentSize()) },
+                )
+            } else {
+                WorkshopTile(
+                    item = item,
+                    density = layout.density,
+                    favorite = false,
+                    downloaded = isDownloaded(item.id),
+                    onClick = { actions.onOpen(item) },
+                    onFavorite = null,
+                    modifier = Modifier.testTag(BROWSE_TILE_TAG),
+                    image = { Thumb(item.previewUrl, Thumbnails.GRID_SIZE, Modifier.matchParentSize()) },
+                )
+            }
         }
         when {
             results.error != null -> item(key = "error", span = { GridItemSpan(maxLineSpan) }, contentType = "error") {
                 MoreError(results.error, link, actions.onRetry)
             }
             results.loading -> item(key = "loading", span = { GridItemSpan(maxLineSpan) }, contentType = "loading") {
-                SkeletonRow(Modifier.semantics { contentDescription = "Loading more" })
+                SkeletonLine(layout, Modifier.semantics { contentDescription = "Loading more" })
             }
             !results.hasMore && !results.restored -> item(key = "end", span = { GridItemSpan(maxLineSpan) }, contentType = "end") {
                 Text(
                     "End of list (${items.size} ${if (items.size == 1) "item" else "items"})",
                     style = WeType.caption, color = WeColors.text2,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = WeSpacing.section),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = WeSpacing.section, horizontal = if (list) WeSpacing.row else 0.dp),
                 )
             }
         }
@@ -331,7 +312,7 @@ private fun ResultsGrid(
 
 /** "1.2M results", plus the connection when it matters. 12 sp, scrolls with the grid. */
 @Composable
-private fun CountLine(results: BrowseResults, link: LinkState) {
+private fun CountLine(results: BrowseResults, link: LinkState, modifier: Modifier = Modifier) {
     val total = results.total
     val count = when (total) {
         null -> ""
@@ -349,37 +330,59 @@ private fun CountLine(results: BrowseResults, link: LinkState) {
         color = WeColors.text2,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        modifier = modifier.fillMaxWidth().padding(top = 6.dp, bottom = 6.dp),
     )
 }
 
-/** Flat placeholders in the shape of the tiles: no shimmer. */
+/** One line of flat placeholders in the shape of the layout's tiles or rows: no shimmer. */
 @Composable
-private fun SkeletonRow(modifier: Modifier = Modifier) {
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        repeat(3) { SkeletonTile(Modifier.weight(1f)) }
+private fun SkeletonLine(layout: BrowseLayout, modifier: Modifier = Modifier) {
+    when (layout) {
+        BrowseLayout.LIST -> SkeletonListRow(modifier)
+        else -> Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (layout == BrowseLayout.G2) 6.dp else 4.dp)) {
+            repeat(layout.columns) { SkeletonTile(layout, Modifier.weight(1f)) }
+        }
     }
 }
 
 @Composable
-private fun SkeletonTile(modifier: Modifier = Modifier) {
+private fun SkeletonTile(layout: BrowseLayout, modifier: Modifier = Modifier) {
     Column(modifier) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).background(WeColors.surface2, WeShapes.control))
         Box(Modifier.padding(start = 2.dp, top = 8.dp).fillMaxWidth(0.8f).height(12.dp).background(WeColors.surface2, WeShapes.tinyMark))
+        if (layout == BrowseLayout.G2) {
+            Box(Modifier.padding(start = 2.dp, top = 6.dp).fillMaxWidth(0.6f).height(12.dp).background(WeColors.surface2, WeShapes.tinyMark))
+        }
         Box(Modifier.padding(start = 2.dp, top = 6.dp, bottom = 12.dp).fillMaxWidth(0.5f).height(10.dp).background(WeColors.surface2, WeShapes.tinyMark))
     }
 }
 
-/** First page loading: skeleton grid, and a calm line while the connection is being made. */
+/** A list row's placeholder: 64 dp square and two lines, the row's height (8 + 64 + 8 + hairline). */
 @Composable
-private fun FirstLoad(link: LinkState) {
+private fun SkeletonListRow(modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(start = WeSpacing.row, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(64.dp).background(WeColors.surface2, WeShapes.control))
+            Column(Modifier.weight(1f).padding(start = WeSpacing.row, end = WeSpacing.row)) {
+                Box(Modifier.fillMaxWidth(0.8f).height(12.dp).background(WeColors.surface2, WeShapes.tinyMark))
+                Box(Modifier.padding(top = 10.dp).fillMaxWidth(0.55f).height(10.dp).background(WeColors.surface2, WeShapes.tinyMark))
+            }
+        }
+        HorizontalDivider(thickness = WeSpacing.hairline, color = WeColors.line)
+    }
+}
+
+/** First page loading: placeholders in the current layout, and a calm line while the connection is being made. */
+@Composable
+private fun FirstLoad(link: LinkState, layout: BrowseLayout) {
+    val list = layout == BrowseLayout.LIST
     Column(
         Modifier
             .fillMaxSize()
             .clipToBounds()
             // Rows keep their natural height; the ones below the fold are simply cut off.
             .verticalScroll(rememberScrollState(), enabled = false)
-            .padding(horizontal = WeSpacing.gutter)
+            .padding(horizontal = if (list) 0.dp else WeSpacing.gutter)
             .semantics { contentDescription = "Loading" },
     ) {
         val line = when (link) {
@@ -389,13 +392,14 @@ private fun FirstLoad(link: LinkState) {
         }
         Text(
             line, style = WeType.caption, color = WeColors.text2, maxLines = 1,
-            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = if (list) WeSpacing.row else 4.dp, top = 6.dp, bottom = 6.dp),
         )
-        repeat(4) { SkeletonRow() }
+        repeat(if (list) 9 else 4) { SkeletonLine(layout) }
     }
 }
 
 /** Empty, error and offline states: left-aligned title, one line of explanation, buttons below; no card. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StateBox(title: String, text: String, content: @Composable () -> Unit) {
     Column(
@@ -407,7 +411,11 @@ private fun StateBox(title: String, text: String, content: @Composable () -> Uni
     ) {
         Text(title, style = WeType.title, color = WeColors.text)
         Text(text, style = WeType.body, color = WeColors.text2)
-        Row(horizontalArrangement = Arrangement.spacedBy(WeSpacing.gutter), modifier = Modifier.padding(top = 4.dp)) { content() }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(WeSpacing.gutter),
+            verticalArrangement = Arrangement.spacedBy(WeSpacing.gutter),
+            modifier = Modifier.padding(top = 4.dp),
+        ) { content() }
     }
 }
 
@@ -438,20 +446,32 @@ private fun MoreError(error: String, link: LinkState, onRetry: () -> Unit) {
     }
 }
 
+/**
+ * No results. Clear search drops only the text; Clear all removes every tag (the defaults
+ * too), the text and a non-default sort; Reset to defaults brings back Scene, Video and
+ * Everyone. Buttons that would change nothing are left out.
+ */
 @Composable
 private fun EmptyResults(filter: FilterState, actions: BrowseActions) {
-    StateBox("No results", "Change the search or go back to the default filters.") {
+    StateBox("No results", "Change the search or the filters, or start again from the defaults.") {
         if (filter.q.isNotBlank()) WeButton("Clear search", onClick = actions.onClearSearch, kind = WeButtonKind.FILLED)
-        WeButton("Defaults", onClick = actions.onDefaults, kind = WeButtonKind.FILLED)
+        if (Filters.countTags(filter) > 0 || filter.q.isNotBlank() || !Filters.isDefaultSort(filter)) {
+            WeButton("Clear all", onClick = actions.onClearAll, kind = WeButtonKind.FILLED)
+        }
+        if (filter.tags != Filters.DEFAULT_STATE.tags || filter.match != "group") {
+            WeButton("Reset to defaults", onClick = actions.onDefaults, kind = WeButtonKind.FILLED)
+        }
+        WeButton("Filters", onClick = actions.onOpenFilters, kind = WeButtonKind.QUIET)
     }
 }
 
 /** Full-width warn-tint banner (DESIGN.md): offline, the grid shows saved results. */
 @Composable
-private fun OfflineBanner(onRetry: () -> Unit) {
+private fun OfflineBanner(onRetry: () -> Unit, modifier: Modifier = Modifier) {
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
+            .background(WeColors.bg)
             .background(WeColors.warnTint)
             .padding(start = WeSpacing.row),
         verticalAlignment = Alignment.CenterVertically,
