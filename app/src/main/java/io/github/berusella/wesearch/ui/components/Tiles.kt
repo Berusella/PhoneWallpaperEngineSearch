@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.HorizontalDivider
@@ -20,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -69,12 +72,17 @@ fun WorkshopTile(
             Modifier.padding(start = 2.dp, end = 2.dp, top = 5.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
+            val oneLine = density == RecordLine.Density.G3
+            // A CJK title falls back to a font with taller metrics and grows its line by about
+            // 2 dp; in the 3-column grid the box is pinned to one line so record lines align.
+            val lineHeight = with(LocalDensity.current) { WeType.tileTitle.lineHeight.toDp() }
             Text(
                 text = item.title.ifBlank { "Untitled" },
                 style = WeType.tileTitle,
                 color = WeColors.text,
-                maxLines = if (density == RecordLine.Density.G3) 1 else 2,
+                maxLines = if (oneLine) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
+                modifier = if (oneLine) Modifier.height(lineHeight).wrapContentHeight(Alignment.CenterVertically, unbounded = true) else Modifier,
             )
             RecordLineView(item, density)
         }

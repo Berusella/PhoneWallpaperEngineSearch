@@ -60,11 +60,13 @@ fun TriStateTagRow(name: String, count: Long?, state: TriState, onClick: () -> U
             .clip(WeShapes.control)
             .clickable(enabled = enabled, role = Role.Checkbox, onClick = onClick)
             .semantics { stateDescription = words }
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            // 12 + 20 (one body line) + 12 = 44 dp. Box and count sit on the first line, so a
+            // wrapped name (long resolution tags, large text) doesn't pull them to the middle.
+            .padding(horizontal = 4.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        StateBox(state, size = 18)
+        Box(Modifier.padding(top = 1.dp)) { StateBox(state, size = 18) }
         Text(
             text = name,
             style = if (state == TriState.INCLUDE) WeType.strong else WeType.body,
@@ -77,7 +79,10 @@ fun TriStateTagRow(name: String, count: Long?, state: TriState, onClick: () -> U
             modifier = Modifier.weight(1f),
         )
         if (count != null) {
-            Text(RecordLine.compactNumber(count), style = WeType.captionNum, color = WeColors.text2, maxLines = 1, softWrap = false)
+            Text(
+                RecordLine.compactNumber(count), style = WeType.captionNum, color = WeColors.text2, maxLines = 1, softWrap = false,
+                modifier = Modifier.padding(top = 2.dp),
+            )
         }
     }
 }
