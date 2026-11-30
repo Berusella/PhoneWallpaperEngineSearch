@@ -169,7 +169,17 @@ Browsing, downloads and the password sign-in use `SteamConnection`, which lives 
 
 Release builds are minified with R8 (`isMinifyEnabled`, `isShrinkResources`, rules in `app/proguard-rules.pro`). The emulator tests run against the `qa` build type: `initWith(release)`, so the same R8 rules, but debug-signed and with x86_64 added; `proguard-qa.pro` keeps the libraries the instrumented tests call (Kotlin, coroutines, Compose, lifecycle) and `proguard-test.pro` covers the test APK, which R8 processes too. R8's own record (mapping, removed code, final configuration, missing classes) is uploaded as `r8-outputs` on every run.
 
-R8_DETAILS
+What is kept, and why (the exact rules are in the file):
+
+- JavaSteam: everything except the generated protobuf messages and the unified-service stubs is kept whole (handlers, callbacks, DepotDownloader, enums; `DepotDownloader.SupportedWorkshopFileTypes`, which `WorkshopDownloader` changes by reflection, is named on its own). Protobuf messages and service stubs are kept with their names and every member wherever something uses them (`-keep,allowshrinking` plus `-keepclassmembers`): full protobuf finds field accessors by method name, and JavaSteam creates builders and services by reflection from their class. Generated classes nothing refers to (chat, store, family groups and so on) are dropped.
+- protobuf-java, zstd-jni (JNI looks up names), xz (LZMA chunks) and ktor (its engine comes from ServiceLoader) are kept whole.
+- BouncyCastle: the provider, the algorithm mappings it loads by class name, and the engines, ASN.1 and math code they use. The post-quantum part (`org.bouncycastle.pqc`) is not registered by the app and is left out, with its 1.2 MB of Picnic tables. `CryptoCheck` runs every cipher sign-in and downloads use, on the minified build.
+- kotlinx.serialization: every `@Serializable` class of the app and `steam-core`, its `$$serializer` and companion; the app's own code and `steam-core` are kept whole anyway (small, and it keeps release and qa alike).
+- `-dontwarn` only for optional classes that aren't on Android: ktor and slf4j extras, OkHttp's other TLS platforms, BouncyCastle's optional dependencies.
+
+Size: 52.6 MB for 0.7.30 (no R8); 27.2 MB with everything of JavaSteam, protobuf and BouncyCastle kept; about 17.8 MB (17,753,594 bytes for the unsigned CI build) with the narrowed rules above. The largest parts left: 12.6 MB of DEX, of which JavaSteam 5.0 MB (its generated protobuf messages 4.3 MB), BouncyCastle 1.8 MB, protobuf-java 1.1 MB, ktor 0.9 MB, and this app with `steam-core` 0.7 MB; then `libzstd-jni` (0.6 MB) and resources.
+
+What the minified emulator run covers: app start and the self-tests (zstd, crypto with BouncyCastle), the Keystore token store, anonymous logon and Workshop search inside the app, live Browse with filters and layouts, the detail screen with its description, favorites, Add by ID and the library scan and delete, the GIF preview playing and stopping, offline and back, a QR auth session (Authentication service), DepotDownloader up to its licence check, and the app's JSON files. Not covered by any minified test: the password sign-in with Steam Guard, the logon with a saved token, and a real depot download (manifests, chunk download, decryption and decompression), because they need an account. Those are checked by hand on the phone with the minified build; 0.7.30 (no R8) stays as the fallback.
 
 ## Workarounds for JavaSteam 1.8.0 on Termux
 
