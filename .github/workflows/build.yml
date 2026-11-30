@@ -245,5 +245,7 @@ jobs:
             emu-detail.png
             emu-detail-description.png
             emu-favorites.png
+            emu-downloads-queue.png
+            emu-downloads-library.png
           retention-days: 7
           if-no-files-found: ignore
