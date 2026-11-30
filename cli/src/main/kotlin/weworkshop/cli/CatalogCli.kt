@@ -136,7 +136,8 @@ object CatalogCli {
         0
     }
 
-    fun item(s: SteamSession, ids: List<Long>): Int = runBlocking {
+    /** [printDescription]: also print each full description (BBCode intact) between marker lines. */
+    fun item(s: SteamSession, ids: List<Long>, printDescription: Boolean = false): Int = runBlocking {
         val catalog = CmCatalog(s)
         val t0 = System.nanoTime()
         val raw = catalog.detailsRaw(ids)
@@ -162,6 +163,11 @@ object CatalogCli {
                     "previews: ${f.previews.count { p -> p is WorkshopPreview.Image }} images, " +
                     "${f.previews.count { p -> p is WorkshopPreview.YouTube }} YouTube | children: ${f.children}",
             )
+            if (printDescription) {
+                out("----- description ${it.id} -----")
+                out(f.description)
+                out("----- end ${it.id} -----")
+            }
         }
         0
     }

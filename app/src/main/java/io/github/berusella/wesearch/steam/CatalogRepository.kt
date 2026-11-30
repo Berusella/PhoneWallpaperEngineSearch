@@ -25,6 +25,10 @@ class CatalogRepository(
     private val ttlMs: Long = SEARCH_TTL_MS,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val log: (String) -> Unit = {},
+    /** Full details (GetDetails) for the detail screen; hidden or deleted ids are missing from the answer. */
+    private val detailsSource: suspend (List<Long>) -> List<WorkshopItem> = { emptyList() },
+    /** Author names; null when the session can't look them up (anonymous logon: Steam refuses). */
+    private val namesSource: suspend (List<Long>) -> Map<Long, String>? = { null },
 ) {
     private class Entry(val page: Page, val at: Long)
 
@@ -63,6 +67,65 @@ class CatalogRepository(
 
     fun clearMemory() = synchronized(memory) { memory.clear() }
 
+    // ---- item details and author names (detail screen) -----------------------------------
+
+    private class DetailEntry(val item: WorkshopItem?, val at: Long)
+
+    private val details = object : LinkedHashMap<Long, DetailEntry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, DetailEntry>?) = size > MAX_DETAILS
+    }
+
+    /**
+     * Full details for [id] (description, extra previews, children), or null when Steam no
+     * longer lists it (removed, hidden, not a Wallpaper Engine item). Kept 5 minutes, so going
+     * back to an item is instant. Throws when Steam can't be asked.
+     */
+    suspend fun details(id: Long, fresh: Boolean = false): WorkshopItem? {
+        if (!fresh) {
+            synchronized(details) {
+                details[id]?.let { if (clock() - it.at < ttlMs) return it.item else details.remove(id) }
+            }
+        }
+        return withContext(io) {
+            val start = System.nanoTime()
+            val item = detailsSource(listOf(id)).firstOrNull { it.id == id }
+            val ms = (System.nanoTime() - start) / 1_000_000
+            synchronized(details) { details[id] = DetailEntry(item, clock()) }
+            log("Details for item $id: ${if (item == null) "not listed by Steam" else "OK, ${item.full?.description?.length ?: 0} chars"}, $ms ms")
+            item
+        }
+    }
+
+    private class NameEntry(val name: String?, val at: Long)
+
+    private val names = HashMap<Long, NameEntry>()
+
+    /**
+     * The author's persona name, or null (anonymous session, Steam refused, unknown account).
+     * Never throws. Names are kept 6 hours (steam_api.py), a failed lookup 10 minutes.
+     */
+    suspend fun authorName(creatorId: Long): String? {
+        if (creatorId == 0L) return null
+        synchronized(names) {
+            names[creatorId]?.let { e ->
+                val ttl = if (e.name != null) NAMES_TTL_MS else NAMES_FAIL_TTL_MS
+                if (clock() - e.at < ttl) return e.name
+            }
+        }
+        return withContext(io) {
+            val name = try {
+                namesSource(listOf(creatorId))?.get(creatorId) ?: return@withContext null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("Author name lookup failed: ${e.javaClass.simpleName}")
+                null
+            }
+            synchronized(names) { names[creatorId] = NameEntry(name, clock()) }
+            name
+        }
+    }
+
     /** The saved result set, if any, not older than a week. */
     suspend fun loadResults(): CachedResults? = withContext(io) {
         resultsStore?.read()?.takeIf {
@@ -89,6 +152,9 @@ class CatalogRepository(
         const val MAX_ENTRIES = 64
         const val MAX_CACHE_AGE_MS = 7 * 24 * 3600 * 1000L
         const val MAX_CACHE_CHARS = 400_000
+        const val MAX_DETAILS = 32
+        const val NAMES_TTL_MS = 6 * 3600 * 1000L
+        const val NAMES_FAIL_TTL_MS = 10 * 60 * 1000L
 
         /** A query for the log: sort, days, tag counts and the search text's length only (no text). */
         fun describe(q: WorkshopQuery): String = buildString {

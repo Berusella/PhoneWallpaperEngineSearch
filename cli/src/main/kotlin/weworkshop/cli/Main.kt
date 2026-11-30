@@ -56,7 +56,8 @@ private val HELP = """
             --return LIST       return flags: tags,votes,short,previews,details,children,kv or none
             --language L        QueryFiles language number
             --fields            count which item fields Steam filled
-      item [--anonymous] ID...  Full details for Workshop items.
+      item [--anonymous] [--description] ID...  Full details for Workshop items
+                          (--description also prints each full description).
       names [--anonymous] [--friends] STEAMID... | --from-query N
                                 Author names (Player.GetPlayerLinkDetails; --friends uses
                                 persona state requests). --from-query N takes the creators of
@@ -122,9 +123,10 @@ class Cli {
                 "download" -> download(args)
                 "query" -> catalog(args) { s, a -> CatalogCli.query(s, CatalogCli.parseQuery(a)) }
                 "item" -> catalog(args) { s, a ->
+                    val printDescription = a.remove("--description")
                     val ids = a.map { it.toLongOrNull()?.takeIf { v -> v > 0 } ?: throw IllegalArgumentException("'$it' is not a Workshop item id") }
                     if (ids.isEmpty()) throw IllegalArgumentException("item needs at least one id")
-                    CatalogCli.item(s, ids)
+                    CatalogCli.item(s, ids, printDescription)
                 }
                 "names" -> catalog(args) { s, a ->
                     val friends = a.remove("--friends")

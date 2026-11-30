@@ -7,7 +7,10 @@ import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import `in`.dragonbra.javasteam.steam.steamclient.configuration.SteamConfiguration
 import io.github.berusella.wesearch.data.BrowseStores
+import io.github.berusella.wesearch.data.FavoritesStore
 import io.github.berusella.wesearch.data.JsonStore
+import io.github.berusella.wesearch.download.DownloadButtonSource
+import io.github.berusella.wesearch.download.SingleDownloadButtons
 import io.github.berusella.wesearch.download.SingleDownload
 import io.github.berusella.wesearch.log.AppLog
 import io.github.berusella.wesearch.service.SteamService
@@ -15,12 +18,14 @@ import io.github.berusella.wesearch.steam.CachedResults
 import io.github.berusella.wesearch.steam.CatalogRepository
 import io.github.berusella.wesearch.steam.ForegroundStatus
 import io.github.berusella.wesearch.steam.KeystoreLoginStore
+import io.github.berusella.wesearch.steam.LinkState
 import io.github.berusella.wesearch.steam.SteamConnection
 import io.github.berusella.wesearch.steam.SteamSessionHandle
 import io.github.berusella.wesearch.steam.TokenStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -57,7 +62,22 @@ class AppGraph(private val context: Context) {
         source = { q, cursor -> connection.withSession(requireUser = false) { it.catalog.query(q, cursor) } },
         resultsStore = JsonStore(File(context.filesDir, "results-cache.json"), CachedResults.serializer(), AppLog::i),
         log = AppLog::i,
+        detailsSource = { ids -> connection.withSession(requireUser = false) { it.catalog.details(ids) } },
+        // Steam refuses author names on an anonymous logon (Stage 1), so ask only when signed in.
+        namesSource = { ids ->
+            val l = connection.link.value
+            if (l is LinkState.Up && l.user) connection.withSession(requireUser = true) { it.catalog.personaNames(ids) } else null
+        },
     )
+
+    /** favorites.json: every heart in the app reads and changes this one list. */
+    val favorites = FavoritesStore(File(context.filesDir, "favorites.json"), scope, log = AppLog::i)
+
+    /** All files access; MainActivity updates it on every resume. */
+    val storageGranted = MutableStateFlow(false)
+
+    /** The detail screen's Download button (the one-item download until the queue in stage 5). */
+    val downloadButtons: DownloadButtonSource = SingleDownloadButtons(download, connection.hasLogin, storageGranted)
 
     /** filters.json, presets.json, settings.json (Browse reads them once when it starts). */
     val browseStores = BrowseStores.inDir(context.filesDir, AppLog::i)
@@ -78,6 +98,7 @@ class AppGraph(private val context: Context) {
     fun start() {
         if (started) return
         started = true
+        scope.launch { favorites.load() }
         scope.launch {
             AppLog.i("zstd self-test: ${ZstdCheck.problem() ?: "OK"}")
             AppLog.i("crypto self-test: ${CryptoCheck.problem() ?: "OK"}; ${CryptoCheck.describeProvider()}")
