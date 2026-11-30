@@ -85,9 +85,6 @@ class MainActivity : ComponentActivity() {
             signOut = graph::signOut,
             openSteamApp = ::openSteamApp,
             openStorageSettings = ::openStorageSettings,
-            startDownload = graph.download::start,
-            cancelDownload = graph.download::cancel,
-            deleteFolder = graph.download::deleteItemFolder,
             copyLog = ::copyLog,
             clearLog = AppLog::clear,
         )
@@ -122,7 +119,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        WeApp.graph(this).connection.setUiActive(true)
+        val graph = WeApp.graph(this)
+        graph.connection.setUiActive(true)
+        // Queued downloads (also ones interrupted when Android killed the process) run from here on.
+        graph.appOpened()
     }
 
     override fun onStop() {

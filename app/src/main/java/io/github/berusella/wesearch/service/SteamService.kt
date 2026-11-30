@@ -23,12 +23,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Keeps the process in the foreground while a password sign-in or a download runs, so
- * Android doesn't kill it or cut its network while the user is in the Steam app approving
- * the sign-in, or has the screen off. The work itself runs in the app graph (SteamConnection,
- * SingleDownload); this service only mirrors [io.github.berusella.wesearch.AppGraph.foreground]
- * into a notification (with Cancel) and
- * stops itself when that becomes null.
+ * Keeps the process in the foreground while the download queue has work or a password sign-in
+ * waits for the user, so Android doesn't kill it or cut its network while the user is in the
+ * Steam app or has the screen off. The work itself runs in the app graph (SteamConnection,
+ * DownloadQueue); this service only mirrors [io.github.berusella.wesearch.AppGraph.foreground]
+ * into one notification ("Downloading 2 of 5", the title and percentage, Cancel all and Open)
+ * and stops itself when that becomes null.
  */
 class SteamService : Service() {
     private val scope = MainScope()
@@ -39,7 +39,7 @@ class SteamService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val repo = (application as WeApp).graph
         if (intent?.action == ACTION_CANCEL) {
-            AppLog.i("Cancel tapped in the notification")
+            AppLog.i("Cancel all tapped in the notification")
             repo.cancelAll()
         }
         // startForeground must be called for every startForegroundService, even if the work
@@ -68,11 +68,23 @@ class SteamService : Service() {
         return START_NOT_STICKY
     }
 
-    /** Android 15+ limits dataSync services to 6 hours a day; stop cleanly if we ever hit it. */
+    /**
+     * Android 15+ limits dataSync services to 6 hours a day. Running downloads go back to the
+     * front of the queue (saved in jobs.json) and resume when the app is opened again.
+     */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        AppLog.i("Foreground service time limit reached; cancelling")
-        (application as WeApp).graph.cancelAll()
+        AppLog.i("Foreground service time limit reached; stopping downloads until the app is opened again")
+        val graph = (application as WeApp).graph
+        graph.queue.suspendAll()
+        graph.connection.cancelSignIn()
         stopSelf()
+    }
+
+    /** Swiped away from Recents: the process usually keeps running; if Android kills it, jobs.json has every job. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        AppLog.i("App removed from Recents; the download queue is saved and continues while Android lets it")
+        (application as WeApp).graph.queue.saveNow()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
@@ -102,7 +114,8 @@ class SteamService : Service() {
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .addAction(0, "Cancel", cancel)
+            .addAction(0, if (st.downloads) "Cancel all" else "Cancel", cancel)
+            .addAction(0, "Open", open)
         if (st.fraction != null) b.setProgress(1000, (st.fraction * 1000).toInt(), false) else b.setProgress(0, 0, true)
         return b.build()
     }

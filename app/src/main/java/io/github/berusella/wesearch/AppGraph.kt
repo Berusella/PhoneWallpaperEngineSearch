@@ -9,13 +9,18 @@ import `in`.dragonbra.javasteam.steam.steamclient.configuration.SteamConfigurati
 import io.github.berusella.wesearch.data.BrowseStores
 import io.github.berusella.wesearch.data.FavoritesStore
 import io.github.berusella.wesearch.data.JsonStore
-import io.github.berusella.wesearch.download.DownloadButtonSource
-import io.github.berusella.wesearch.download.SingleDownloadButtons
-import io.github.berusella.wesearch.download.SingleDownload
+import io.github.berusella.wesearch.download.DownloadQueue
+import io.github.berusella.wesearch.download.LibraryScanner
+import io.github.berusella.wesearch.download.QueueButtons
+import io.github.berusella.wesearch.download.StorageAccess
+import io.github.berusella.wesearch.download.SteamDownloadEnv
+import io.github.berusella.wesearch.download.WorkshopPaths
+import io.github.berusella.wesearch.logic.QueueFile
 import io.github.berusella.wesearch.log.AppLog
 import io.github.berusella.wesearch.service.SteamService
 import io.github.berusella.wesearch.steam.CachedResults
 import io.github.berusella.wesearch.steam.CatalogRepository
+import io.github.berusella.wesearch.steam.ConnState
 import io.github.berusella.wesearch.steam.ForegroundStatus
 import io.github.berusella.wesearch.steam.KeystoreLoginStore
 import io.github.berusella.wesearch.steam.LinkState
@@ -29,6 +34,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import weworkshop.steam.CryptoCheck
@@ -56,8 +63,6 @@ class AppGraph(private val context: Context) {
         wakeLock = ::wakeLock,
     )
 
-    val download = SingleDownload(context, connection, scope, ::startService)
-
     val catalog = CatalogRepository(
         source = { q, cursor -> connection.withSession(requireUser = false) { it.catalog.query(q, cursor) } },
         resultsStore = JsonStore(File(context.filesDir, "results-cache.json"), CachedResults.serializer(), AppLog::i),
@@ -76,21 +81,58 @@ class AppGraph(private val context: Context) {
     /** All files access; MainActivity updates it on every resume. */
     val storageGranted = MutableStateFlow(false)
 
-    /** The detail screen's Download button (the one-item download until the queue in stage 5). */
-    val downloadButtons: DownloadButtonSource = SingleDownloadButtons(download, connection.hasLogin, storageGranted)
+    /**
+     * `Download/WE-Workshop`. A flow so the emulator test can point the queue and the library at
+     * a folder inside the app's own storage (changing it in Settings is stage 6).
+     */
+    val downloadRoot = MutableStateFlow<File>(WorkshopPaths.rootDir(StorageAccess.downloadsDir()))
+
+    @Volatile private var wake: (() -> Unit)? = null
+
+    /** jobs.json and the dispatcher; one download at a time (see DownloadQueue). */
+    val queue = DownloadQueue(
+        scope = scope,
+        store = JsonStore(File(context.filesDir, "jobs.json"), QueueFile.serializer(), AppLog::i),
+        env = SteamDownloadEnv(context, connection) { storageGranted.value },
+        root = { downloadRoot.value },
+        log = AppLog::i,
+        onFinished = { library.rescanSoon() },
+        onRunningChanged = ::holdWakeLock,
+    )
+
+    /** The Downloaded list and the Downloaded marks. */
+    val library = LibraryScanner(scope, root = { downloadRoot.value }, jobs = { queue.state.value.jobs }, log = AppLog::i)
+
+    /** The detail screen's Download box, backed by the queue. */
+    val downloadButtons = QueueButtons(queue, library, connection.hasLogin, storageGranted)
 
     /** filters.json, presets.json, settings.json (Browse reads them once when it starts). */
     val browseStores = BrowseStores.inDir(context.filesDir, AppLog::i)
 
     /** Non-null while something must survive in the background; drives the notification. */
     val foreground: StateFlow<ForegroundStatus?> =
-        combine(connection.account, download.state) { s, d -> ForegroundStatus.from(s, d) }
+        combine(connection.account, queue.summary) { s, q -> ForegroundStatus.from(s, q) }
             .stateIn(scope, SharingStarted.Eagerly, null)
 
     private var started = false
 
     init {
-        connection.workActive = { download.isRunning }
+        connection.workActive = { queue.isRunning }
+        scope.launch {
+            queue.load()
+            library.rescanSoon()
+        }
+        // The queue needs the foreground service while it has work (started from the app; never on boot).
+        scope.launch {
+            foreground.map { it != null }.distinctUntilChanged().collect { on -> if (on) startService() }
+        }
+        // A sign-in that worked resumes a queue paused for it.
+        scope.launch {
+            connection.state.map { it is ConnState.SignedIn }.distinctUntilChanged().collect { signedIn ->
+                if (signedIn) queue.resume()
+            }
+        }
+        scope.launch { storageGranted.collect { library.rescanSoon() } }
     }
 
     /** Called by the activity; runs once per process. */
@@ -107,14 +149,25 @@ class AppGraph(private val context: Context) {
         watchNetwork()
     }
 
+    /** Running downloads stop as needs_login (files kept) and the queue waits for the next sign-in. */
     fun signOut() {
-        download.cancel()
+        queue.onSignedOut()
         connection.signOut()
     }
 
     fun cancelAll() {
         connection.cancelSignIn()
-        download.cancel()
+        queue.cancelAll()
+    }
+
+    /** The activity started: queued jobs may run from now on. */
+    fun appOpened() = queue.setAppOpened()
+
+    /** Partial wake lock only while a job runs (the longest job's timeout is 4 h; a little more). */
+    @Synchronized
+    private fun holdWakeLock(running: Boolean) {
+        wake?.invoke()
+        wake = if (running) wakeLock("WeSearch:download", 5 * 60 * 60 * 1000L) else null
     }
 
     private fun watchNetwork() {

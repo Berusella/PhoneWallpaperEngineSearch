@@ -1,0 +1,590 @@
+package io.github.berusella.wesearch.download
+
+import io.github.berusella.wesearch.data.JsonStore
+import io.github.berusella.wesearch.logic.DownloadJobs
+import io.github.berusella.wesearch.logic.JobSnapshot
+import io.github.berusella.wesearch.logic.JobState
+import io.github.berusella.wesearch.logic.QueueFile
+import io.github.berusella.wesearch.steam.NotSignedInException
+import io.github.berusella.wesearch.steam.SteamOfflineException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+/** A session the test scripts; [loginId] says which slot it belongs to. */
+class FakeSession(override val loginId: Int, private val env: FakeEnv) : DlSession {
+    override var alive = true
+
+    override suspend fun itemInfo(id: Long): ItemInfo? {
+        env.infoCalls += id
+        return env.infos[id] ?: ItemInfo(ItemInfo.Status.OK, "Steam title $id", WorkshopPaths.WALLPAPER_ENGINE_APP_ID, 5_000_000)
+    }
+
+    override suspend fun download(
+        id: Long,
+        dir: File,
+        stallSec: Long,
+        isCancelled: () -> Boolean,
+        onProgress: (Float) -> Unit,
+        log: (String) -> Unit,
+    ): DlResult {
+        env.downloadCalls += id
+        env.enter(loginId)
+        try {
+            return env.script(this, id, dir, isCancelled, onProgress)
+        } finally {
+            env.leave(loginId)
+        }
+    }
+}
+
+/** Steam, storage and the media scanner, scripted; nothing touches the network. */
+class FakeEnv : DownloadEnv {
+    var login = true
+    var storage: String? = null
+    var free: Long? = null
+    var offline = false
+    var rejectLogin = false
+    val infos = HashMap<Long, ItemInfo?>()
+    val sessions = mutableListOf<FakeSession>()
+    val infoCalls = mutableListOf<Long>()
+    val downloadCalls = mutableListOf<Long>()
+    val scanned = mutableListOf<String>()
+    private val inUse = mutableListOf<Int>()
+    var maxConcurrent = 0
+    var sharedLoginId = false
+
+    /** Default: writes a small Video item and succeeds. */
+    var script: suspend FakeSession.(Long, File, () -> Boolean, (Float) -> Unit) -> DlResult = { id, dir, _, progress ->
+        writeVideo(dir, id)
+        progress(0.5f)
+        progress(1f)
+        DlResult(true, 3, 3_000, null)
+    }
+
+    fun enter(loginId: Int) {
+        if (loginId in inUse) sharedLoginId = true
+        inUse += loginId
+        maxConcurrent = maxOf(maxConcurrent, inUse.size)
+    }
+
+    fun leave(loginId: Int) {
+        inUse.remove(loginId)
+    }
+
+    override fun hasLogin() = login
+    override fun storageProblem(root: File) = storage
+    override fun freeBytes(root: File) = free
+
+    override suspend fun <T> withSession(slot: Int, block: suspend (DlSession) -> T): T {
+        if (rejectLogin) throw NotSignedInException("Steam rejected the saved login (Expired). Sign in again.")
+        if (offline) throw SteamOfflineException("Can't reach Steam (no answer)")
+        val s = FakeSession(0x57450002 + slot, this)
+        sessions += s
+        return block(s)
+    }
+
+    override fun mediaScan(files: List<File>) {
+        scanned += files.map { it.name }
+    }
+
+    companion object {
+        fun writeVideo(dir: File, id: Long) {
+            dir.mkdirs()
+            File(dir, "project.json").writeText("""{"title": "Project $id", "type": "video", "file": "clip $id.mp4", "preview": "preview.jpg"}""")
+            File(dir, "clip $id.mp4").writeBytes(ByteArray(2_000))
+            File(dir, "preview.jpg").writeBytes(ByteArray(500))
+            File(dir, ".DepotDownloader").mkdirs()
+            File(dir, ".DepotDownloader/depot.config").writeText("{}")
+        }
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class DownloadQueueTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private var now = 1_764_460_800_000L
+    private val lines = mutableListOf<String>()
+    private val running = mutableListOf<Boolean>()
+
+    private fun root() = File(tmp.root, "WE-Workshop").also { it.mkdirs() }
+    private fun store() = JsonStore(File(tmp.root, "jobs.json"), QueueFile.serializer())
+
+    private fun TestScope.queue(
+        env: FakeEnv,
+        concurrency: Int = 1,
+        scope: CoroutineScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
+        timeout: Long? = null,
+        open: Boolean = true,
+    ): DownloadQueue {
+        val q = DownloadQueue(
+            scope = scope,
+            store = store(),
+            env = env,
+            root = ::root,
+            clock = { now++ },
+            log = { lines += it },
+            concurrency = { concurrency },
+            timeoutSec = { s -> timeout ?: DownloadJobs.autoTimeoutSec(s) },
+            onRunningChanged = { running += it },
+        )
+        q.load()
+        if (open) q.setAppOpened()
+        return q
+    }
+
+    private fun snap(id: Long) = JobSnapshot(id, "Item $id", "https://images.steamusercontent.com/ugc/$id/", 2_000, "Video")
+
+    private fun DownloadQueue.state(id: Long) = state.value.job(id)?.state
+
+    @Test
+    fun successWritesTheCompleteMarkerAndScansTheFiles() = runTest {
+        val env = FakeEnv()
+        val q = queue(env)
+        q.enqueue(snap(11))
+        advanceUntilIdle()
+        val j = q.state.value.job(11)!!
+        assertEquals(JobState.DONE, j.state)
+        assertEquals(100f, j.progress)
+        assertEquals(1, j.attempts)
+        assertNull(j.error) // a Video: no phone note
+        val dir = File(root(), "11")
+        val m = Markers.read(dir)!!
+        assertTrue(m.complete)
+        assertEquals("clip 11.mp4", m.video)
+        assertEquals("Video", m.type)
+        assertEquals("preview.jpg", m.preview)
+        assertEquals(listOf("clip 11.mp4", "preview.jpg", "project.json").sorted(), env.scanned.sorted())
+        assertEquals(listOf(true, false), running)
+        // Saved: a new queue reads the finished job back.
+        val again = store().read()!!
+        assertEquals(JobState.DONE, again.job(11)!!.state)
+        // The library calls it complete; enqueueing it again says so.
+        assertTrue(Library.entryFor(root(), 11, j)!!.complete)
+        assertTrue(q.enqueue(snap(11)) is DownloadJobs.EnqueueResult.AlreadyDownloaded)
+    }
+
+    @Test
+    fun notSignedInGoesToNeedsLoginWithoutContactingSteamAndPauses() = runTest {
+        val env = FakeEnv().apply { login = false }
+        val q = queue(env)
+        q.enqueue(snap(21))
+        q.enqueue(snap(22))
+        advanceUntilIdle()
+        assertEquals(JobState.NEEDS_LOGIN, q.state(21))
+        assertEquals("no_login", q.state.value.job(21)!!.errorCode)
+        assertEquals(JobState.QUEUED, q.state(22)) // paused: the next one waits
+        assertTrue(q.state.value.paused)
+        assertTrue(env.sessions.isEmpty())
+        assertTrue(env.downloadCalls.isEmpty())
+        assertFalse(File(root(), "21").exists())
+        // A later item is queued but paused too.
+        val r = q.enqueue(snap(23))
+        assertTrue((r as DownloadJobs.EnqueueResult.Created).queue.paused)
+        // Retry without a login changes nothing; after a sign-in, resume runs all three.
+        assertTrue(q.retry(21) is DownloadJobs.RetryResult.NeedsSignIn)
+        env.login = true
+        q.resume()
+        advanceUntilIdle()
+        assertEquals(listOf(JobState.DONE, JobState.DONE, JobState.DONE), listOf(21L, 22L, 23L).map { q.state(it) })
+        assertFalse(q.state.value.paused)
+    }
+
+    @Test
+    fun notFoundAndNoAccessComeFromTheItemDetails() = runTest {
+        val env = FakeEnv()
+        env.infos[31] = ItemInfo(ItemInfo.Status.NOT_FOUND, null, 0, null, "FileNotFound")
+        env.infos[32] = ItemInfo(ItemInfo.Status.NO_ACCESS, null, 0, null, "AccessDenied")
+        env.infos[33] = ItemInfo(ItemInfo.Status.OK, "Some game's item", 480, 1_000)
+        val q = queue(env)
+        listOf(31L, 32L, 33L).forEach { q.enqueue(snap(it)) }
+        advanceUntilIdle()
+        assertEquals(JobState.NOT_FOUND, q.state(31))
+        assertEquals(DownloadJobs.Reasons.NOT_FOUND, q.state.value.job(31)!!.error)
+        assertEquals(JobState.NO_ACCESS, q.state(32))
+        assertEquals(JobState.FAILED, q.state(33))
+        assertEquals("wrong_app", q.state.value.job(33)!!.errorCode)
+        assertTrue(env.downloadCalls.isEmpty())
+        assertFalse(File(root(), "31").exists())
+        assertFalse(q.state.value.paused)
+    }
+
+    @Test
+    fun stallAndDownloaderErrorsFailRetryably() = runTest {
+        val env = FakeEnv()
+        env.script = { id, dir, _, _ ->
+            File(dir, "partial.bin").writeBytes(ByteArray(10))
+            when (id) {
+                41L -> DlResult(false, 0, 0, "no progress for 120s (last error: Timeout)")
+                42L -> DlResult(false, 0, 0, "Depot 431960 is not available from this account.")
+                else -> DlResult(false, 0, 0, "a file could not be read or written: disk full")
+            }
+        }
+        val q = queue(env)
+        listOf(41L, 42L, 43L).forEach { q.enqueue(snap(it)) }
+        advanceUntilIdle()
+        val stall = q.state.value.job(41)!!
+        assertEquals(JobState.FAILED, stall.state)
+        assertEquals("stall", stall.errorCode)
+        assertEquals("No progress for 2 minutes (last error: Timeout). Retry resumes where it left off.", stall.error)
+        assertEquals(JobState.NO_ACCESS, q.state(42))
+        assertEquals("download", q.state.value.job(43)!!.errorCode)
+        // The incomplete marker stays: the Downloaded list offers Resume.
+        assertEquals("incomplete", Markers.read(File(root(), "41"))!!.state)
+        assertEquals(LibraryEntry.State.INCOMPLETE, Library.entryFor(root(), 41, stall)!!.state)
+        // Retry runs it again, and this time it works.
+        env.script = { id, dir, _, _ -> FakeEnv.writeVideo(dir, id); DlResult(true, 3, 3_000, null) }
+        assertTrue(q.retry(41) is DownloadJobs.RetryResult.Queued)
+        advanceUntilIdle()
+        assertEquals(JobState.DONE, q.state(41))
+        assertEquals(2, q.state.value.job(41)!!.attempts)
+    }
+
+    @Test
+    fun overallTimeoutFailsWithAClearReason() = runTest {
+        val env = FakeEnv()
+        env.script = { _, _, isCancelled, _ ->
+            now += 61_000
+            DlResult(false, 0, 0, if (isCancelled()) "cancelled" else "unexpected")
+        }
+        val q = queue(env, timeout = 60)
+        q.enqueue(snap(51))
+        advanceUntilIdle()
+        val j = q.state.value.job(51)!!
+        assertEquals(JobState.FAILED, j.state)
+        assertEquals("timeout", j.errorCode)
+        assertEquals("Timed out after 1 min. Retry resumes where it left off.", j.error)
+    }
+
+    @Test
+    fun cancelWhileQueuedAndWhileRunning() = runTest {
+        val env = FakeEnv()
+        lateinit var q: DownloadQueue
+        env.script = { id, dir, isCancelled, progress ->
+            File(dir, "big.mp4").writeBytes(ByteArray(100))
+            progress(0.3f)
+            q.cancel(id) // the user taps Cancel mid-download
+            q.cancel(62) // and the queued one
+            var waited = 0
+            while (!isCancelled() && waited++ < 100) delay(1_000)
+            DlResult(false, 0, 0, "cancelled")
+        }
+        q = queue(env)
+        q.enqueue(snap(61))
+        q.enqueue(snap(62))
+        advanceUntilIdle()
+        val a = q.state.value.job(61)!!
+        assertEquals(JobState.CANCELLED, a.state)
+        assertEquals(DownloadJobs.Reasons.CANCELLED, a.error)
+        assertTrue("files are kept for Resume", File(root(), "61/big.mp4").exists())
+        val b = q.state.value.job(62)!!
+        assertEquals(JobState.CANCELLED, b.state)
+        assertEquals(0, b.attempts)
+        assertEquals(listOf(61L), env.downloadCalls)
+    }
+
+    @Test
+    fun cancelBeforeTheDownloaderStopsTheRunAtOnce() = runTest {
+        val env = FakeEnv()
+        val gate = CompletableDeferred<Unit>()
+        val q = queue(env)
+        env.script = { _, _, _, _ -> gate.await(); DlResult(true, 1, 1, null) }
+        q.enqueue(snap(65))
+        // Cancel before the scheduler ran anything: the run stops in its preflight.
+        q.cancel(65)
+        advanceUntilIdle()
+        assertEquals(JobState.CANCELLED, q.state(65))
+        assertTrue(env.downloadCalls.isEmpty())
+        assertFalse(q.isRunning)
+    }
+
+    @Test
+    fun aDroppedConnectionIsRetriedOnceOnANewSession() = runTest {
+        val env = FakeEnv()
+        var calls = 0
+        env.script = { id, dir, _, _ ->
+            calls++
+            if (calls == 1) {
+                File(dir, "half.mp4").writeBytes(ByteArray(10))
+                alive = false // Steam dropped the connection mid-download
+                DlResult(false, 0, 0, "cancelled")
+            } else {
+                FakeEnv.writeVideo(dir, id)
+                DlResult(true, 3, 3_000, null)
+            }
+        }
+        val q = queue(env)
+        q.enqueue(snap(71))
+        advanceUntilIdle()
+        assertEquals(JobState.DONE, q.state(71))
+        assertEquals(2, env.sessions.size)
+        assertEquals(1, q.state.value.job(71)!!.attempts) // one attempt, two sessions
+        assertTrue(q.state.value.job(71)!!.log.any { it.contains("lost") })
+    }
+
+    @Test
+    fun aSecondDropFailsRetryably() = runTest {
+        val env = FakeEnv()
+        env.script = { _, _, _, _ ->
+            alive = false
+            DlResult(false, 0, 0, "cancelled")
+        }
+        val q = queue(env)
+        q.enqueue(snap(72))
+        advanceUntilIdle()
+        val j = q.state.value.job(72)!!
+        assertEquals(JobState.FAILED, j.state)
+        assertEquals("dropped", j.errorCode)
+        assertEquals(2, env.sessions.size)
+        assertTrue(j.state.retryable)
+    }
+
+    @Test
+    fun tokenRejectedMidJobPausesTheQueue() = runTest {
+        val env = FakeEnv()
+        env.script = { _, dir, _, _ ->
+            File(dir, "half.mp4").writeBytes(ByteArray(10))
+            alive = false
+            env.rejectLogin = true // the reconnect's logon is refused
+            DlResult(false, 0, 0, "cancelled")
+        }
+        val q = queue(env)
+        q.enqueue(snap(81))
+        q.enqueue(snap(82))
+        advanceUntilIdle()
+        val j = q.state.value.job(81)!!
+        assertEquals(JobState.NEEDS_LOGIN, j.state)
+        assertEquals("token_rejected", j.errorCode)
+        assertTrue(j.error!!.contains("rejected"))
+        assertTrue(q.state.value.paused)
+        assertEquals(81L, q.state.value.loginItem)
+        assertEquals(JobState.QUEUED, q.state(82))
+        assertEquals(listOf(81L), env.downloadCalls)
+        // Signing in again resumes both.
+        env.rejectLogin = false
+        env.script = { id, dir, _, _ -> FakeEnv.writeVideo(dir, id); DlResult(true, 3, 3_000, null) }
+        q.resume()
+        advanceUntilIdle()
+        assertEquals(JobState.DONE, q.state(81))
+        assertEquals(JobState.DONE, q.state(82))
+    }
+
+    @Test
+    fun offlineFailsWithoutPausing() = runTest {
+        val env = FakeEnv().apply { offline = true }
+        val q = queue(env)
+        q.enqueue(snap(85))
+        advanceUntilIdle()
+        assertEquals(JobState.FAILED, q.state(85))
+        assertEquals("offline", q.state.value.job(85)!!.errorCode)
+        assertFalse(q.state.value.paused)
+    }
+
+    @Test
+    fun signOutStopsTheRunningJobAsNeedsLoginAndASignInResumes() = runTest {
+        val env = FakeEnv()
+        lateinit var q: DownloadQueue
+        var first = true
+        env.script = { id, dir, isCancelled, _ ->
+            if (first) {
+                first = false
+                File(dir, "half.mp4").writeBytes(ByteArray(10))
+                q.onSignedOut()
+                env.login = false
+                var waited = 0
+                while (!isCancelled() && waited++ < 100) delay(1_000)
+                DlResult(false, 0, 0, "cancelled")
+            } else {
+                FakeEnv.writeVideo(dir, id)
+                DlResult(true, 3, 3_000, null)
+            }
+        }
+        q = queue(env)
+        q.enqueue(snap(91))
+        q.enqueue(snap(92))
+        advanceUntilIdle()
+        assertEquals(JobState.NEEDS_LOGIN, q.state(91))
+        assertEquals("signed_out", q.state.value.job(91)!!.errorCode)
+        assertEquals(JobState.QUEUED, q.state(92))
+        assertTrue(q.state.value.paused)
+        env.login = true
+        q.resume()
+        advanceUntilIdle()
+        assertEquals(JobState.DONE, q.state(91))
+        assertEquals(JobState.DONE, q.state(92))
+    }
+
+    @Test
+    fun preflightStorageAndSpace() = runTest {
+        val env = FakeEnv().apply { storage = "All files access is off." }
+        val q = queue(env)
+        q.enqueue(snap(95))
+        advanceUntilIdle()
+        assertEquals("storage", q.state.value.job(95)!!.errorCode)
+        env.storage = null
+        env.free = 1_000_000
+        q.retry(95)
+        advanceUntilIdle()
+        val j = q.state.value.job(95)!!
+        assertEquals("no_space", j.errorCode)
+        assertTrue(j.error!!.startsWith("Not enough free space"))
+        assertTrue(env.sessions.isEmpty())
+    }
+
+    @Test
+    fun oneAtATimeByDefault() = runTest {
+        val env = FakeEnv()
+        val gates = (1..3).associate { 100L + it to CompletableDeferred<Unit>() }
+        env.script = { id, dir, _, _ ->
+            gates.getValue(id).await()
+            FakeEnv.writeVideo(dir, id)
+            DlResult(true, 3, 3_000, null)
+        }
+        val q = queue(env)
+        gates.keys.forEach { q.enqueue(snap(it)) }
+        advanceUntilIdle()
+        assertEquals(listOf(JobState.RUNNING, JobState.QUEUED, JobState.QUEUED), gates.keys.map { q.state(it) })
+        val sum = q.summary.value
+        assertEquals(101L, sum.running?.id)
+        assertEquals(1, sum.position)
+        assertEquals(3, sum.total)
+        assertTrue(sum.working)
+        // The summary follows the running job's progress (the notification shows it).
+        assertEquals(q.state.value.job(101), sum.running)
+        gates.values.forEach { it.complete(Unit) }
+        advanceUntilIdle()
+        assertTrue(gates.keys.all { q.state(it) == JobState.DONE })
+        assertEquals(1, env.maxConcurrent)
+        assertFalse(q.summary.value.working)
+    }
+
+    @Test
+    fun twoAtATimeNeverShareALoginId() = runTest {
+        val env = FakeEnv()
+        val gates = (1..5).associate { 200L + it to CompletableDeferred<Unit>() }
+        env.script = { id, dir, _, _ ->
+            gates.getValue(id).await()
+            FakeEnv.writeVideo(dir, id)
+            DlResult(true, 3, 3_000, null)
+        }
+        val q = queue(env, concurrency = 2)
+        gates.keys.forEach { q.enqueue(snap(it)) }
+        advanceUntilIdle()
+        assertEquals(2, q.state.value.jobs.count { it.state == JobState.RUNNING })
+        assertEquals(setOf(0, 1), q.state.value.jobs.mapNotNull { it.slot }.toSet())
+        // Finish them out of order; each freed slot takes the next job.
+        for (id in listOf(202L, 201L, 204L, 203L, 205L)) {
+            gates.getValue(id).complete(Unit)
+            advanceUntilIdle()
+            assertTrue(q.state.value.jobs.count { it.state == JobState.RUNNING } <= 2)
+        }
+        assertTrue(gates.keys.all { q.state(it) == JobState.DONE })
+        assertEquals(2, env.maxConcurrent)
+        assertFalse("two runs shared a login id", env.sharedLoginId)
+        assertEquals(setOf(0x57450002, 0x57450003), env.sessions.map { it.loginId }.toSet())
+    }
+
+    @Test
+    fun aKilledProcessResumesFromJobsJsonWhenTheAppOpens() = runTest {
+        val env = FakeEnv()
+        val never = CompletableDeferred<Unit>()
+        env.script = { _, dir, _, progress ->
+            File(dir, "half.mp4").writeBytes(ByteArray(10))
+            progress(0.4f)
+            never.await()
+            DlResult(true, 1, 1, null)
+        }
+        val scope1 = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val q1 = queue(env, scope = scope1)
+        q1.enqueue(snap(301))
+        q1.enqueue(snap(302))
+        q1.enqueue(snap(303))
+        advanceUntilIdle()
+        assertEquals(JobState.RUNNING, q1.state(301))
+        // Android kills the process: the file still says "running".
+        scope1.cancel()
+        assertEquals(JobState.RUNNING, store().read()!!.job(301)!!.state)
+
+        val env2 = FakeEnv()
+        val q2 = queue(env2, open = false)
+        val j = q2.state.value.job(301)!!
+        assertEquals(JobState.QUEUED, j.state)
+        assertEquals(DownloadJobs.Reasons.INTERRUPTED, j.note)
+        assertEquals(1, j.attempts)
+        assertEquals(301L, DownloadJobs.next(q2.state.value, 1, emptySet()))
+        // Nothing runs until the app is opened.
+        advanceUntilIdle()
+        assertTrue(env2.downloadCalls.isEmpty())
+        q2.setAppOpened()
+        advanceUntilIdle()
+        assertEquals(listOf(301L, 302L, 303L), env2.downloadCalls)
+        assertEquals(JobState.DONE, q2.state(301))
+        assertEquals(2, q2.state.value.job(301)!!.attempts)
+    }
+
+    @Test
+    fun removeClearAndForget() = runTest {
+        val env = FakeEnv()
+        env.infos[402] = ItemInfo(ItemInfo.Status.NOT_FOUND, null, 0, null)
+        val q = queue(env)
+        q.enqueue(snap(401))
+        q.enqueue(snap(402))
+        advanceUntilIdle()
+        assertTrue(q.remove(402))
+        assertNull(q.state.value.job(402))
+        q.clearFinished()
+        assertTrue(q.state.value.jobs.isEmpty())
+        q.enqueue(snap(403))
+        q.forget(403) // queued: a delete must not drop an active job
+        assertNotNull(q.state.value.job(403))
+    }
+
+    @Test
+    fun suspendPutsTheRunningJobBackAtTheFront() = runTest {
+        val env = FakeEnv()
+        lateinit var q: DownloadQueue
+        var first = true
+        env.script = { id, dir, isCancelled, _ ->
+            if (first) {
+                first = false
+                q.suspendAll() // Android's foreground-service time limit
+                var waited = 0
+                while (!isCancelled() && waited++ < 100) delay(1_000)
+                DlResult(false, 0, 0, "cancelled")
+            } else {
+                FakeEnv.writeVideo(dir, id)
+                DlResult(true, 3, 3_000, null)
+            }
+        }
+        q = queue(env)
+        q.enqueue(snap(501))
+        q.enqueue(snap(502))
+        advanceUntilIdle()
+        assertEquals(JobState.QUEUED, q.state(501))
+        assertEquals(DownloadJobs.Reasons.SUSPENDED, q.state.value.job(501)!!.note)
+        assertEquals(JobState.QUEUED, q.state(502))
+        assertFalse(q.summary.value.working)
+        q.setAppOpened()
+        advanceUntilIdle()
+        assertEquals(JobState.DONE, q.state(501))
+        assertEquals(JobState.DONE, q.state(502))
+    }
+}

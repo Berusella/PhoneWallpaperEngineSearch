@@ -25,13 +25,23 @@ sealed interface SessionState {
 
 enum class CodeKind { DEVICE, EMAIL }
 
-/** One line for the foreground notification, or null when nothing needs to stay alive. */
-data class ForegroundStatus(val title: String, val text: String, val fraction: Float?) {
+/** The foreground notification, or null when nothing needs to stay alive. */
+data class ForegroundStatus(val title: String, val text: String, val fraction: Float?, val downloads: Boolean = false) {
     companion object {
-        fun from(session: SessionState, download: io.github.berusella.wesearch.download.DownloadState): ForegroundStatus? {
-            if (download is io.github.berusella.wesearch.download.DownloadState.Running) {
-                val pct = download.fraction?.let { " ${(it * 100).toInt()}%" } ?: ""
-                return ForegroundStatus("Downloading ${download.itemId}", download.stage + pct, download.fraction)
+        /**
+         * Downloads first ("Downloading 2 of 5", "<title> · 45%"), then an interactive sign-in.
+         * Null when no job runs or waits to run and no sign-in waits for the user.
+         */
+        fun from(session: SessionState, queue: io.github.berusella.wesearch.download.QueueSummary): ForegroundStatus? {
+            if (queue.working) {
+                val j = queue.running
+                val title = if (queue.total > 1) "Downloading ${minOf(queue.position, queue.total)} of ${queue.total}" else "Downloading"
+                if (j == null) return ForegroundStatus(title, "Starting the next download", null, downloads = true)
+                val name = j.title.ifBlank { "Item ${j.id}" }
+                val step = io.github.berusella.wesearch.logic.DownloadJobs.phaseText(j)
+                val pct = io.github.berusella.wesearch.logic.DownloadJobs.percent(j)
+                val text = if (pct != null && !j.cancelRequested) "$name · $pct%" else "$name · $step"
+                return ForegroundStatus(title, text, pct?.let { it / 100f }, downloads = true)
             }
             return when (session) {
                 is SessionState.Working -> if (session.interactive) ForegroundStatus("Signing in to Steam", session.step, null) else null
