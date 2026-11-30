@@ -101,20 +101,21 @@ fun TriStateTagRow(name: String, count: Long?, state: TriState, onClick: () -> U
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(Modifier.padding(top = 1.dp)) { StateBox(state, size = 18) }
+        Box(Modifier.padding(top = 1.dp)) { StateBox(state, size = 18, enabled = enabled) }
         Text(text = text, style = WeType.body, modifier = Modifier.weight(1f).clearAndSetSemantics { })
     }
 }
 
 /** The tri-state box, also used (two states) inside quick toggles. [size] in dp. */
 @Composable
-fun StateBox(state: TriState, size: Int) {
+fun StateBox(state: TriState, size: Int, enabled: Boolean = true) {
     val shape = if (size >= 18) WeShapes.mark else WeShapes.tinyMark
     val base = Modifier
         .size(size.dp)
         .clip(shape)
     when (state) {
-        TriState.OFF -> Box(base.border(1.5.dp, WeColors.control, shape))
+        // A disabled box is drawn in the decorative line colour, so it doesn't read as operable.
+        TriState.OFF -> Box(base.border(1.5.dp, if (enabled) WeColors.control else WeColors.lineStrong, shape))
         TriState.INCLUDE -> Box(base.background(WeColors.accent), contentAlignment = Alignment.Center) {
             Icon(WeIcons.check, contentDescription = null, tint = WeColors.accentInk, modifier = Modifier.size((size - 4).dp))
         }

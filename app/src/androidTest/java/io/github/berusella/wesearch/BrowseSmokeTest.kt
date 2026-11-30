@@ -106,7 +106,11 @@ class BrowseSmokeTest {
         compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithTag(layoutOptionTag(BrowseLayout.LIST)).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag(layoutOptionTag(BrowseLayout.LIST)).performClick()
         compose.waitUntil(timeoutMillis = 5_000) { browse.settings.value.browseLayout == BrowseLayout.LIST }
-        Thread.sleep(6_000)
+        // The test clock drives Compose's frames: let it draw the list (and the thumbnails) before the capture.
+        compose.waitForIdle()
+        compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithTag(layoutOptionTag(BrowseLayout.LIST)).fetchSemanticsNodes().isEmpty() }
+        Thread.sleep(5_000)
+        compose.waitForIdle()
         ui.executeShellCommand("screencap -p /data/local/tmp/emu-browse-list.png").close()
         Thread.sleep(2_000)
         say("layout: list; Steam requests during the switch: ${WeApp.graph(compose.activity).catalog.requests - requests}; screencap emu-browse-list.png")

@@ -218,7 +218,7 @@ fun FilterSheetContent(
                     }
                     if (presets.isNotEmpty()) item(key = "preset-row", contentType = "preset-row") { PresetRow(presets, actions.onApplyPreset) }
                 }
-                for (g in groups) groupItems(g, draft, showWebApp, twoColumns, actions, ui)
+                groups.forEachIndexed { i, g -> groupItems(g, showWebApp, twoColumns, actions, ui, divider = !(searching && i == 0)) }
                 if (searching && groups.isEmpty()) {
                     item(key = "none", contentType = "note") {
                         Text(
@@ -348,18 +348,21 @@ private fun TagRowModel.tri(): TriState = when (value) {
 /** One group: header with "N selected", tag rows two per line, Show all, and the group's switch and notes. */
 private fun LazyListScope.groupItems(
     g: GroupModel,
-    draft: FilterState,
     showWebApp: Boolean,
     twoColumns: Boolean,
     actions: FilterSheetActions,
     ui: FilterSheetUiState,
+    divider: Boolean,
 ) {
     item(key = "head-" + g.name, contentType = "group-head") {
         Column {
-            HorizontalDivider(
-                thickness = WeSpacing.hairline, color = WeColors.line,
-                modifier = Modifier.padding(top = WeSpacing.row),
-            )
+            // No hairline right under the search field's own (the first group of a search).
+            if (divider) {
+                HorizontalDivider(
+                    thickness = WeSpacing.hairline, color = WeColors.line,
+                    modifier = Modifier.padding(top = WeSpacing.row),
+                )
+            }
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -381,7 +384,8 @@ private fun LazyListScope.groupItems(
             Row(Modifier.fillMaxWidth().padding(horizontal = WeSpacing.row), horizontalArrangement = Arrangement.spacedBy(WeSpacing.gutter)) {
                 for (r in line) {
                     TriStateTagRow(
-                        name = r.name,
+                        // "1080 x 1920" never breaks inside; the line breaks after "Portrait".
+                        name = r.name.replace(" x ", "\u00A0x\u00A0"),
                         count = r.total?.toLong(),
                         state = r.tri(),
                         onClick = { actions.onCycle(r.key) },

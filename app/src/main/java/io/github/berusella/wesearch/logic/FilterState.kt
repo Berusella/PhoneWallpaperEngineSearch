@@ -72,7 +72,7 @@ object Filters {
 
     val MATCH_MODES = listOf(
         MatchOption("group", "Per group", "Any tag within a group, and every group must match. Usually what you want."),
-        MatchOption("all", "All tags", "Items must have every included tag (two Types at once gives nothing)."),
+        MatchOption("all", "All tags", "Items need every included tag, so two Types at once give nothing."),
         MatchOption("any", "Any tag", "Items need at least one of the included tags."),
     )
 
