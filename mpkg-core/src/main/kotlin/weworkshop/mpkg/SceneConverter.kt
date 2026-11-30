@@ -24,6 +24,12 @@ import java.util.Locale
  * textures are copied unchanged and never resized; the preview must be a plain file name next to
  * project.json; the mip data is never copied into a second array (the output bytes are the same).
  *
+ * Revision 2 adds what the experiment's Converter2.java and postprocess.py did for two more
+ * scenes that then worked on the phone: DXT textures decoded to RGBA ([Dxt]; now also reduced at
+ * Half and Quarter, which the experiment didn't try), more shader rules (ShaderRulesExt.kt), and
+ * the user properties' values copied into scene.json ([UserValues]). [HeavyShader] adds a note
+ * for scenes that are likely too slow.
+ *
  * Memory: one texture at a time. Converted entries are spooled to files in [ConvertRequest.work];
  * the container is written at the end (to a `.part` file, renamed when complete).
  */
@@ -33,17 +39,27 @@ enum class TexKind {
     /** Embedded PNG/JPEG: decoded to raw RGBA8, reduced when asked. */
     MATERIALIZE,
 
-    /** DXT1/3/5: copied unchanged, never reduced (as repkg-Re does). */
+    /**
+     * DXT1/3/5: decoded to raw RGBA8 like [MATERIALIZE] (the phone's GPU has no DXT), reduced when
+     * asked. Until converter revision 2 these were copied unchanged and did not show on the phone.
+     */
     BLOCK_COMPRESSED,
 
-    /** Raw RGBA8, R8, RG88 masks and other non-embedded data: copied unchanged (the phone reads them as they are). */
+    /** Raw RGBA8, R8, RG88 masks: copied unchanged (the phone reads them as they are). */
     RAW,
+
+    /** Another compressed or unknown pixel format, or DXT data of the wrong size: copied unchanged, with a note. */
+    UNSUPPORTED,
 
     /** Video texture: copied unchanged. */
     VIDEO,
 
     /** GIF / frame-table texture: copied unchanged, never reduced. */
     ANIMATED,
+    ;
+
+    /** Decoded to raw RGBA8 (and reduced when asked). */
+    val decodes: Boolean get() = this == MATERIALIZE || this == BLOCK_COMPRESSED
 }
 
 /** One texture as the plan found it. [size] is the largest image after the header crop (null when not decoded). */
@@ -55,7 +71,7 @@ data class PlannedTexture(
     /** The largest embedded image's encoded bytes once LZ4 is undone (memory estimate). */
     val payloadBytes: Long,
     val images: Int,
-    /** A colour texture a reduction resizes (MATERIALIZE and directly under materials/). */
+    /** A colour texture a reduction resizes (MATERIALIZE or BLOCK_COMPRESSED, directly under materials/). */
     val reducible: Boolean,
 )
 
@@ -74,7 +90,8 @@ class ScenePlan(
     /** [largestColour] after a reduction by [divisor]. */
     fun largestAfter(divisor: Int): Size? = largestColour?.let { Pixels.reduce(it, divisor) }
 
-    val toMaterialize: Int get() = textures.count { it.kind == TexKind.MATERIALIZE }
+    /** Textures decoded to RGBA (embedded PNG/JPEG and DXT): the "texture 3 of 6" count. */
+    val toMaterialize: Int get() = textures.count { it.kind.decodes }
 }
 
 /** A problem that stops a conversion, in plain words for the user. */
@@ -110,6 +127,8 @@ class ConvertOptions(
     /** LZ4-compress converted mips when that makes them smaller (both forms work on the phone). */
     val lz4: Boolean = true,
     val shaderPatch: Boolean = true,
+    /** Copy the user properties' values from project.json into scene.json ([UserValues]). */
+    val bakeUserValues: Boolean = true,
     /** Audio is dropped by default: Wallpaper Engine on Android is silent, and all reference tools drop it. */
     val keepAudio: Boolean = false,
     val magic: String = PkgFormat.MOBILE_MAGIC,
@@ -149,6 +168,13 @@ interface ConvertListener {
 object SceneConverter {
     const val SCENE_PKG = "scene.pkg"
     const val PROJECT_JSON = "project.json"
+
+    /**
+     * The converter's behaviour version, kept with every converted file so the app can tell which
+     * files an older version made. 1: 0.9 (DXT copied, two shader rules). 2: DXT decoded to RGBA,
+     * seven more shader rules, user-property values copied into scene.json, the heavy-scene note.
+     */
+    const val REVISION = 2
 
     /** Dropped unless asked otherwise (WallHub2.0's list). */
     val AUDIO_EXT = setOf("mp3", "wav", "ogg", "flac", "aac", "m4a")
@@ -210,16 +236,41 @@ object SceneConverter {
         throw ConvertException("The texture $name uses a format this converter doesn't know (${x.message}). Nothing was written.", x)
     }
 
+    /** The pixel formats copied unchanged because the phone reads them: RGBA8888, RG88, R8. */
+    private val RAW_FORMATS = setOf(Tex.FORMAT_RGBA8888, 8, 9)
+
     private fun kindOf(t: TexInfo): TexKind = when {
         t.isVideo -> TexKind.VIDEO
         t.isAnimated -> TexKind.ANIMATED
         t.isPassthrough -> TexKind.MATERIALIZE
-        t.isBlockCompressed -> TexKind.BLOCK_COMPRESSED
-        else -> TexKind.RAW
+        t.isBlockCompressed -> if (dxtDecodable(t)) TexKind.BLOCK_COMPRESSED else TexKind.UNSUPPORTED
+        t.format in RAW_FORMATS -> TexKind.RAW
+        else -> TexKind.UNSUPPORTED
     }
+
+    /** Every image's first mip holds exactly the bytes its DXT size needs (LZ4 counted as undone). */
+    private fun dxtDecodable(t: TexInfo): Boolean = t.images.isNotEmpty() && t.images.all { mips ->
+        val m = mips.firstOrNull() ?: return@all false
+        m.w > 0 && m.h > 0 && (if (m.lz4 == 1) m.decompressed else m.dataLen).toLong() == Dxt.payloadBytes(t.format, m.w, m.h)
+    }
+
+    /** The size a decoded DXT image is cut to: the header's image size where it is smaller (Converter2, WallHub2.0 cropRgba). */
+    private fun dxtCrop(t: TexInfo, m: TexMip): Size =
+        Size(minOf(if (t.imgW > 0) t.imgW else m.w, m.w), minOf(if (t.imgH > 0) t.imgH else m.h, m.h))
 
     private fun planTexture(e: PkgEntry, src: ByteArray, t: TexInfo, decoder: ImageDecoder): PlannedTexture {
         val kind = kindOf(t)
+        if (kind == TexKind.BLOCK_COMPRESSED) {
+            var largest: Size? = null
+            var payload = 0L
+            for (mips in t.images) {
+                val m = mips[0]
+                payload = maxOf(payload, Dxt.payloadBytes(t.format, m.w, m.h))
+                val s = dxtCrop(t, m)
+                if (largest == null || s.width.toLong() * s.height > largest.width.toLong() * largest.height) largest = s
+            }
+            return PlannedTexture(e.name, kind, largest, e.size, payload, t.images.size, reducible = isReducible(e.name))
+        }
         if (kind != TexKind.MATERIALIZE) {
             return PlannedTexture(e.name, kind, null, e.size, 0, t.images.size, reducible = false)
         }
@@ -343,13 +394,19 @@ object SceneConverter {
         val total = pl.toMaterialize
         var dropped = 0
         var shadersChanged = 0
-        var shaderEdits = 0
-        var keptCompressed = 0
+        var decodedDxt = 0
+        var unsupported = 0
+        var baked = 0
         var keptAnimated = 0
         var keptVideo = 0
         var keptNotReducible = 0
         var largest: Size? = null
         val names = HashSet<String>()
+        val projectBytes = File(dir, PROJECT_JSON).readBytes()
+        // For the heavy-scene check: effect and material files, scene.json, heavy fragment shaders.
+        val jsonTexts = HashMap<String, String>()
+        var sceneText: String? = null
+        val heavy = LinkedHashMap<String, HeavyShader.Finding>()
 
         fun spoolFile(): File {
             val f = File(work, String.format(Locale.ROOT, "%03d.bin", spool++))
@@ -371,20 +428,28 @@ object SceneConverter {
                     continue
                 }
                 var replaced: File? = null
+                if (ext == "json" && (lower.startsWith("effects/") || lower.startsWith("materials/")) && e.size < 1_000_000) {
+                    jsonTexts[lower] = String(readEntry(f, p, e), Charsets.UTF_8)
+                }
                 when {
                     ext == "tex" -> {
                         val src = readEntry(f, p, e)
                         heap.sample()
                         val t = parseTex(e.name, src)
-                        when (kindOf(t)) {
-                            TexKind.MATERIALIZE -> {
+                        when (val kind = kindOf(t)) {
+                            TexKind.MATERIALIZE, TexKind.BLOCK_COMPRESSED -> {
                                 texIndex++
                                 listener.progress(ConvertProgress(ConvertProgress.Step.TEXTURE, texIndex, total))
                                 val reduce = opts.divisor > 1 && isReducible(e.name)
                                 if (opts.divisor > 1 && !reduce) keptNotReducible++
                                 val file = spoolFile()
                                 val m = try {
-                                    materialize(e.name, src, t, if (reduce) opts.divisor else 1, opts.lz4, decoder, file, check, heap)
+                                    val d = if (reduce) opts.divisor else 1
+                                    if (kind == TexKind.MATERIALIZE) {
+                                        materialize(e.name, src, t, d, opts.lz4, decoder, file, check, heap)
+                                    } else {
+                                        decodeDxt(e.name, src, t, d, opts.lz4, file, check, heap)
+                                    }
                                 } catch (oom: OutOfMemoryError) {
                                     file.delete()
                                     throw ConvertException(
@@ -394,12 +459,13 @@ object SceneConverter {
                                 }
                                 val l = largest
                                 if (isReducible(e.name) && (l == null || m.size.longEdge > l.longEdge)) largest = m.size
+                                if (kind == TexKind.BLOCK_COMPRESSED) decodedDxt++
                                 replaced = file
                                 note("CHANGE ${e.name}  ${m.note}")
                             }
-                            TexKind.BLOCK_COMPRESSED -> {
-                                keptCompressed++
-                                note("copy   ${e.name}  (DXT, unchanged)")
+                            TexKind.UNSUPPORTED -> {
+                                unsupported++
+                                note("copy   ${e.name}  (format ${t.format}${if (t.isBlockCompressed) ", DXT data of an unexpected size" else ""}, unchanged)")
                             }
                             TexKind.ANIMATED -> {
                                 keptAnimated++
@@ -412,29 +478,47 @@ object SceneConverter {
                             TexKind.RAW -> note("copy   ${e.name}")
                         }
                     }
-                    (ext == "frag" || ext == "vert") && opts.shaderPatch -> {
-                        val r = ShaderPatcher.patch(readEntry(f, p, e))
+                    ext == "frag" || ext == "vert" -> {
+                        val stage = ShaderStage.of(e.name)
+                        val src = readEntry(f, p, e)
+                        val r = if (opts.shaderPatch) ShaderPatcher.patch(src, stage = stage) else ShaderPatchResult(src, 0, emptyMap())
+                        if (stage == ShaderStage.FRAGMENT) HeavyShader.heavyLoop(String(r.bytes, Charsets.ISO_8859_1))?.let { heavy[lower] = it }
                         if (r.changed) {
                             val file = spoolFile()
                             file.writeBytes(r.bytes)
                             replaced = file
                             shadersChanged++
-                            shaderEdits += r.edits
                             note("CHANGE ${e.name}  shader patch: ${r.edits} edit(s); rules: " + r.fired.entries.joinToString { "${it.key} ${it.value}" })
                         } else {
-                            note("copy   ${e.name}  (shader, no rule fired)")
+                            note("copy   ${e.name}  (shader, ${if (opts.shaderPatch) "no rule fired" else "not patched"})")
                         }
                     }
-                    lower == "scene.json" && opts.divisor > 1 -> {
-                        val bytes = try {
-                            SceneJson.addTextureReduction(readEntry(f, p, e), opts.divisor)
-                        } catch (x: IllegalStateException) {
-                            throw ConvertException("scene.json can't take the smaller size (${x.message}). Convert at Original.", x)
+                    lower == "scene.json" -> {
+                        val original = readEntry(f, p, e)
+                        sceneText = String(original, Charsets.UTF_8)
+                        var bytes = original
+                        if (opts.bakeUserValues) {
+                            val b = UserValues.bake(bytes, projectBytes)
+                            if (b.changed) {
+                                bytes = b.bytes
+                                baked += b.changes.size
+                                for (c in b.changes) note("value  ${e.name}  $c")
+                            }
                         }
-                        val file = spoolFile()
-                        file.writeBytes(bytes)
-                        replaced = file
-                        note("CHANGE ${e.name}  +texturereduction=${opts.divisor}")
+                        if (opts.divisor > 1) {
+                            bytes = try {
+                                SceneJson.addTextureReduction(bytes, opts.divisor)
+                            } catch (x: IllegalStateException) {
+                                throw ConvertException("scene.json can't take the smaller size (${x.message}). Convert at Original.", x)
+                            }
+                            note("CHANGE ${e.name}  +texturereduction=${opts.divisor}")
+                        }
+                        if (bytes !== original) {
+                            val file = spoolFile()
+                            file.writeBytes(bytes)
+                            replaced = file
+                            if (opts.divisor == 1) note("CHANGE ${e.name}  user values")
+                        }
                     }
                 }
                 if (replaced == null) {
@@ -463,19 +547,30 @@ object SceneConverter {
             }
         }
 
+        // Heavy-scene heuristic: a heavy fragment shader that runs on a full-screen layer.
+        var heavyNote = false
+        val scene = sceneText
+        if (heavy.isNotEmpty() && scene != null) {
+            val used = HeavyShader.fullScreenFragments(scene) { jsonTexts[it.lowercase(Locale.ROOT)] }.map { it.lowercase(Locale.ROOT) }
+            for (name in used) {
+                val h = heavy[name] ?: continue
+                heavyNote = true
+                note("heavy  $name  loop of ${h.iterations} with ${h.samples} texture read(s), ${h.calls} call(s), on a full-screen layer")
+            }
+        }
+
         val notes = ArrayList<String>()
         if (dropped > 0) notes += "Sound removed; Wallpaper Engine on Android is silent."
-        if (keptCompressed > 0) {
-            notes += if (opts.divisor > 1) {
-                "${count(keptCompressed, "texture")} kept at full size because ${if (keptCompressed == 1) "it is" else "they are"} compressed (DXT)."
-            } else {
-                "${count(keptCompressed, "compressed (DXT) texture")} copied unchanged."
-            }
+        if (decodedDxt > 0) notes += "${count(decodedDxt, "compressed (DXT) texture")} converted to plain pictures; the phone's graphics can't read DXT."
+        if (unsupported > 0) {
+            notes += "${count(unsupported, "texture")} in a format this converter doesn't convert copied unchanged; ${if (unsupported == 1) "it" else "they"} may not show on the phone."
         }
         if (keptNotReducible > 0) notes += "${count(keptNotReducible, "texture")} outside the main materials folder kept at full size."
         if (keptAnimated > 0) notes += "${count(keptAnimated, "animated texture")} copied unchanged and not reduced; ${if (keptAnimated == 1) "it" else "they"} may not move on the phone."
         if (keptVideo > 0) notes += "${count(keptVideo, "video texture")} copied unchanged."
-        if (shadersChanged > 0) notes += "${count(shadersChanged, "shader")} adjusted for the phone's graphics ($shaderEdits ${if (shaderEdits == 1) "edit" else "edits"})."
+        if (shadersChanged > 0) notes += "Adjusted ${count(shadersChanged, "shader")} for the phone's graphics."
+        if (baked > 0) notes += "${count(baked, "option value")} from the wallpaper's settings written into the scene."
+        if (heavyNote) notes += HeavyShader.NOTE
         return Entries(outs, notes, log, largest)
     }
 
@@ -578,6 +673,65 @@ object SceneConverter {
             else -> "fmt${t.imageFormat}"
         }
         return Materialized(last, "$from ${t.container} -> TEXB0004 ${note.trim()} hdr ${hdrW}x$hdrH")
+    }
+
+    /**
+     * A DXT1/3/5 texture to the same raw RGBA8 shape [materialize] writes (Converter2.java
+     * dxtToMobileRgba, which worked on the phone): only each image's first mip is decoded, cut to
+     * the header's image size (the block data is padded to a multiple of 4), reduced by [divisor];
+     * header sizes are the size before reduction. The block rows are decoded as the copy or the
+     * reduction reads them ([DxtImage]), so only the output and one 4-row strip are in memory
+     * besides the compressed data.
+     */
+    private fun decodeDxt(
+        name: String,
+        src: ByteArray,
+        t: TexInfo,
+        divisor: Int,
+        lz4: Boolean,
+        file: File,
+        check: () -> Unit,
+        heap: HeapMeter,
+    ): Materialized {
+        var hdrW = 0
+        var hdrH = 0
+        var last = Size(0, 0)
+        var reducedFrom = ""
+        FileOutputStream(file).use { fos ->
+            val os = BufferedOutputStream(fos, 1 shl 16)
+            os.write(Tex.materializedHeader(t, 0, 0))
+            for (mips in t.images) {
+                check()
+                val m = mips[0]
+                val img = if (m.lz4 == 1) DxtImage(lz4(name, src, m), 0, m.w, m.h, t.format) else DxtImage(src, m.dataOff, m.w, m.h, t.format)
+                heap.sample()
+                val c = dxtCrop(t, m)
+                hdrW = c.width
+                hdrH = c.height
+                val px: ByteArray
+                if (divisor > 1) {
+                    last = Pixels.reduce(c, divisor)
+                    reducedFrom = " reduced from $c"
+                    px = Pixels.resizeArea(img, c.width, c.height, last.width, last.height, check)
+                } else {
+                    last = c
+                    px = Pixels.readAll(img, c.width, c.height, check)
+                }
+                heap.sample()
+                writeMip(os, last.width, last.height, px, lz4)
+                heap.sample()
+            }
+            os.flush()
+        }
+        RandomAccessFile(file, "rw").use { raf ->
+            raf.seek((Tex.HEADER_INTS_AT + 8).toLong())
+            for (v in intArrayOf(hdrW, hdrH, hdrW, hdrH)) raf.write(Le.bytes(v))
+        }
+        val first = t.images[0]
+        return Materialized(
+            last,
+            "${Dxt.name(t.format)} ${t.container} ${t.texW}x${t.texH} (${first.size} mips) -> TEXB0004 RGBA8 $last 1 mip$reducedFrom hdr ${hdrW}x$hdrH",
+        )
     }
 
     /** mipCount 1, then the mip record: w, h, isLZ4, decompressedSize, size, data. LZ4 only when it is smaller. */

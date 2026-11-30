@@ -98,19 +98,23 @@ class SceneConverterTest {
         assertEquals(Size(16, 8), sj); assertEquals(16, tj.texW)
         assertTrue((0 until 16 * 8).all { pj[it * 4 + 3] == (-1).toByte() })
 
-        // copied unchanged: mask, DXT, plain shader
+        // copied unchanged: mask, plain shader
         val src = PkgFormat.read(File(dir, "scene.pkg"))
         java.io.RandomAccessFile(File(dir, "scene.pkg"), "r").use { raf ->
-            for (n in listOf("materials/masks/mask.tex", "materials/dxt.tex", "shaders/effects/fx.vert")) {
+            for (n in listOf("materials/masks/mask.tex", "shaders/effects/fx.vert")) {
                 assertArrayEquals(n, PkgFormat.readEntry(raf, src, src.entries.first { it.name == n }), data[n])
             }
         }
+        // DXT5: decoded to RGBA8 (every block of the fixture is bytes 3: colour 0x0303 / 0x0303, alpha 3)
+        val (tx, sx, px) = Fixtures.rgbaOf(data["materials/dxt.tex"]!!)
+        assertEquals(Size(8, 8), sx); assertEquals(0, tx.format); assertEquals(-1, tx.imageFormat)
+        assertArrayEquals(Dxt.decode(ByteArray(64) { 3 }, 8, 8, Tex.FORMAT_DXT5).px, px)
         assertTrue(String(data["shaders/effects/fx.frag"]!!).contains("smoothstep(feather, 0.0, v_TexCoord.x)"))
         assertEquals(
             listOf(
                 "Sound removed; Wallpaper Engine on Android is silent.",
-                "1 compressed (DXT) texture copied unchanged.",
-                "1 shader adjusted for the phone's graphics (1 edit).",
+                "1 compressed (DXT) texture converted to plain pictures; the phone's graphics can't read DXT.",
+                "Adjusted 1 shader for the phone's graphics.",
             ),
             r.notes,
         )
@@ -134,7 +138,10 @@ class SceneConverterTest {
         val json = String(data["scene.json"]!!)
         assertTrue(json.contains("\"texturereduction\" : 2,"))
         assertEquals(Size(8, 4), r.largest)
-        assertTrue(r.notes.contains("1 texture kept at full size because it is compressed (DXT)."))
+        // DXT is reduced like the PNGs: 8 x 8 -> 4 x 4, header keeps 8 x 8
+        val (tx, sx, _) = Fixtures.rgbaOf(data["materials/dxt.tex"]!!)
+        assertEquals(Size(4, 4), sx); assertEquals(8, tx.texW)
+        assertFalse(r.notes.toString(), r.notes.any { it.contains("kept at full size because") })
         assertTrue(r.notes.contains("1 texture outside the main materials folder kept at full size."))
     }
 
@@ -229,7 +236,7 @@ class SceneConverterTest {
                 seen += p.text
             }
         })
-        assertEquals(listOf("reading the scene", "texture 1 of 3", "texture 2 of 3", "texture 3 of 3", "writing the package"), seen)
+        assertEquals(listOf("reading the scene", "texture 1 of 4", "texture 2 of 4", "texture 3 of 4", "texture 4 of 4", "writing the package"), seen)
     }
 
     @Test
@@ -251,7 +258,7 @@ class SceneConverterTest {
         assertEquals(Size(16, 8), p.largestColour)
         assertEquals(Size(8, 4), p.largestAfter(2))
         assertEquals(Size(4, 4), p.largestAfter(4))
-        assertEquals(3, p.toMaterialize)
+        assertEquals(4, p.toMaterialize)
         assertEquals(listOf("sounds/track.mp3"), p.audio)
         assertEquals(
             mapOf(
@@ -274,5 +281,107 @@ class SceneConverterTest {
         val expected = ByteArray(9 * 7 * 4)
         for (y in 0 until 7) System.arraycopy(full, y * 12 * 4, expected, y * 9 * 4, 9 * 4)
         assertArrayEquals(expected, rgba)
+    }
+
+    /** A DXT texture made from a known pattern by a tiny encoder: every 4x4 block uses two exact 565 colours. */
+    private fun dxtFixture(format: Int, w: Int, h: Int): ByteArray {
+        val bw = (w + 3) / 4
+        val bh = (h + 3) / 4
+        val block = Dxt.blockBytes(format)
+        val out = ByteArray(bw * bh * block)
+        for (by in 0 until bh) for (bx in 0 until bw) {
+            val o = (by * bw + bx) * block
+            val co = if (format == Tex.FORMAT_DXT1) o else o + 8
+            val c0 = ((bx * 5) and 31 shl 11) or ((by * 9) and 63 shl 5) or 31
+            val c1 = 0
+            out[co] = c0.toByte(); out[co + 1] = (c0 shr 8).toByte(); out[co + 2] = c1.toByte(); out[co + 3] = (c1 shr 8).toByte()
+            out[co + 4] = 0b01_00_01_00; out[co + 5] = 0b00_01_00_01; out[co + 6] = 0; out[co + 7] = 0x55
+            if (format == Tex.FORMAT_DXT5) { out[o] = 255.toByte(); out[o + 1] = 0; out[o + 2] = 0b00_001_000.toByte() }
+        }
+        return out
+    }
+
+    @Test
+    fun dxtTexturesAreDecodedCroppedAndReduced() {
+        val d1 = dxtFixture(Tex.FORMAT_DXT1, 16, 12)
+        val d5 = dxtFixture(Tex.FORMAT_DXT5, 16, 12)
+        val d5lz = Lz4.compress(d5).let { it.bytes.copyOf(it.length) }
+        val tex1 = Fixtures.tex(format = Tex.FORMAT_DXT1, texW = 16, texH = 12, imgW = 14, imgH = 11, images = listOf(listOf(Fixtures.Mip(16, 12, d1), Fixtures.Mip(8, 6, ByteArray(32)))))
+        val tex5 = Fixtures.tex(container = "TEXB0003", format = Tex.FORMAT_DXT5, texW = 16, texH = 12, imgW = 16, imgH = 12, images = listOf(listOf(Fixtures.Mip(16, 12, d5lz, lz4 = true, decompressed = d5.size))))
+        val dir = Fixtures.sceneDir(tmp.newFolder("src"), extraTex = listOf("materials/d1.tex" to tex1, "materials/d5.tex" to tex5))
+        val plan = SceneConverter.plan(dir, decoder)
+        assertEquals(Size(14, 11), plan.textures.first { it.name == "materials/d1.tex" }.size)
+        assertTrue(plan.textures.first { it.name == "materials/d5.tex" }.reducible)
+        assertEquals(Size(16, 12), plan.largestColour)
+
+        val data = Fixtures.readMpkg(convert(dir, 1).out).second
+        val (t1, s1, p1) = Fixtures.rgbaOf(data["materials/d1.tex"]!!)
+        assertEquals(Size(14, 11), s1); assertEquals(14, t1.texW); assertEquals(11, t1.imgH); assertEquals(1, t1.images[0].size)
+        val full1 = Dxt.decode(d1, 16, 12, Tex.FORMAT_DXT1).px
+        val crop = ByteArray(14 * 11 * 4)
+        for (y in 0 until 11) System.arraycopy(full1, y * 16 * 4, crop, y * 14 * 4, 14 * 4)
+        assertArrayEquals(crop, p1)
+        val (_, s5, p5) = Fixtures.rgbaOf(data["materials/d5.tex"]!!)
+        assertEquals(Size(16, 12), s5)
+        assertArrayEquals(Dxt.decode(d5, 16, 12, Tex.FORMAT_DXT5).px, p5)
+
+        val half = Fixtures.readMpkg(convert(dir, 2).out).second
+        val (h1, hs1, hp1) = Fixtures.rgbaOf(half["materials/d1.tex"]!!)
+        assertEquals(Size(8, 8), hs1); assertEquals(14, h1.texW) // 14 / 2 = 7 -> 8, 11 / 2 = 5 -> 8
+        assertArrayEquals(referenceResize(crop, 14, 11, 8, 8), hp1)
+    }
+
+    @Test
+    fun brokenOrUnknownCompressedTexturesAreCopiedWithANote() {
+        val shortDxt = Fixtures.tex(format = Tex.FORMAT_DXT5, texW = 8, texH = 8, images = listOf(listOf(Fixtures.Mip(8, 8, ByteArray(40)))))
+        val other = Fixtures.tex(format = 5, texW = 8, texH = 8, images = listOf(listOf(Fixtures.Mip(8, 8, ByteArray(64)))))
+        val dir = Fixtures.sceneDir(tmp.newFolder("src"), extraTex = listOf("materials/short.tex" to shortDxt, "materials/other.tex" to other))
+        val r = convert(dir, 1)
+        val data = Fixtures.readMpkg(r.out).second
+        assertArrayEquals(shortDxt, data["materials/short.tex"])
+        assertArrayEquals(other, data["materials/other.tex"])
+        assertTrue(r.notes.toString(), r.notes.contains("2 textures in a format this converter doesn't convert copied unchanged; they may not show on the phone."))
+    }
+
+    @Test
+    fun userValuesAreBakedIntoSceneJson() {
+        val dir = Fixtures.sceneDir(tmp.newFolder("src"))
+        val scene = "{\n\t\"general\" : \n\t{\n\t\t\"clearcolor\" : \"0 0 0\"\n\t},\n\t\"objects\" : \n\t[\n\t\t{\n\t\t\t\"color\" : \n\t\t\t{\n" +
+            "\t\t\t\t\"user\" : \"tint\",\n\t\t\t\t\"value\" : \"1.00000 0.00000 0.00000\"\n\t\t\t}\n\t\t}\n\t]\n}"
+        val pkg = File(dir, "scene.pkg")
+        val entries = java.io.RandomAccessFile(pkg, "r").use { raf -> val p = PkgFormat.read(raf); p.entries.map { it.name to PkgFormat.readEntry(raf, p, it) } }
+        pkg.writeBytes(Fixtures.pkg("PKGV0023", entries.map { if (it.first == "scene.json") it.first to scene.toByteArray() else it }))
+        File(dir, "project.json").writeText("{\"general\":{\"properties\":{\"tint\":{\"type\":\"color\",\"value\":\"0 1 0.5\"}}},\"preview\":\"preview.jpg\",\"type\":\"scene\"}")
+        val r = convert(dir, 2)
+        val json = String(Fixtures.readMpkg(r.out).second["scene.json"]!!)
+        assertTrue(json, json.contains("\"value\" : \"0.00000 1.00000 0.50000\""))
+        assertTrue(json, json.contains("\"texturereduction\" : 2,"))
+        assertTrue(r.notes.toString(), r.notes.contains("1 option value from the wallpaper's settings written into the scene."))
+        // and off when asked
+        val off = SceneConverter.convert(dir, File(tmp.root, "off.mpkg"), File(tmp.root, "w2"), ConvertOptions(bakeUserValues = false), decoder)
+        assertArrayEquals(scene.toByteArray(), Fixtures.readMpkg(off.out).second["scene.json"])
+    }
+
+    @Test
+    fun heavyFullScreenEffectGetsANote() {
+        val march = "uniform float g_Time;\nvarying vec2 v_TexCoord;\nvoid main() {\n\tvec3 c = vec3(0.0);\n\tfloat t = 0.1;\n" +
+            "\tfor (float i = 0.0; i < 64.0; i++) {\n\t\tvec3 p = vec3(v_TexCoord, 1.0) * t;\n" +
+            "\t\tfloat d = abs(length(cos(p.xz + g_Time)) - 0.2) + 0.01;\n" +
+            "\t\tc += mix(vec3(1.0), vec3(0.5), smoothstep(-1.0, 1.0, sin(p.y))) / d;\n\t\tt += d;\n\t}\n\tgl_FragColor = vec4(c, 1.0);\n}\n"
+        fun sceneWith(size: String) = "{\"general\":{\"orthogonalprojection\":{\"width\":1920,\"height\":1080}},\"objects\":[{\"image\":\"models/a.json\",\"size\":\"$size\"," +
+            "\"effects\":[{\"file\":\"effects/glow/effect.json\"}]}]}"
+        val effect = "{\"passes\":[{\"material\":\"materials/effects/glow.json\"}]}"
+        val material = "{\"passes\":[{\"shader\":\"effects/glow\"}]}"
+        fun dirWith(name: String, size: String): File {
+            val dir = Fixtures.sceneDir(tmp.newFolder(name))
+            val pkg = File(dir, "scene.pkg")
+            val entries = java.io.RandomAccessFile(pkg, "r").use { raf -> val p = PkgFormat.read(raf); p.entries.map { it.name to PkgFormat.readEntry(raf, p, it) } }
+                .map { if (it.first == "scene.json") it.first to sceneWith(size).toByteArray() else it } +
+                listOf("effects/glow/effect.json" to effect.toByteArray(), "materials/effects/glow.json" to material.toByteArray(), "shaders/effects/glow.frag" to march.toByteArray())
+            pkg.writeBytes(Fixtures.pkg("PKGV0023", entries))
+            return dir
+        }
+        assertTrue(convert(dirWith("full", "1920.00000 1080.00000"), 1).notes.contains(HeavyShader.NOTE))
+        assertFalse(convert(dirWith("small", "300.00000 200.00000"), 1).notes.contains(HeavyShader.NOTE))
     }
 }

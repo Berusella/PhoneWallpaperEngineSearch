@@ -35,6 +35,7 @@ object ConvertCli {
             val noLz4 = flag("--no-lz4")
             val noShader = flag("--no-shader-patch")
             val keepAudio = flag("--keep-audio")
+            val noBake = flag("--no-bake")
             if (args.size != 2 || args.any { it.startsWith("--") }) return usage("convert needs DIR and OUT (and only known options)")
             if (reduction != null && reduction !in setOf(1, 2, 4)) return usage("--reduction must be 1, 2 or 4")
             if (reduction != null && qualityText != null) return usage("use --reduction or --quality, not both")
@@ -48,9 +49,10 @@ object ConvertCli {
             val t0 = System.nanoTime()
             val plan = SceneConverter.plan(dir, decoder)
             val divisor = reduction ?: quality?.let { Quality.divisorFor(it, plan.largestColour, screen) } ?: 1
+            out("converter revision ${SceneConverter.REVISION}")
             out("scene ${plan.pkgVersion}, ${plan.entries} entries, ${plan.toMaterialize} texture(s) to convert, largest ${plan.largestColour ?: "none"}" +
                 (quality?.let { "; ${it.label} -> divisor $divisor" } ?: ""))
-            val opts = ConvertOptions(divisor = divisor, lz4 = !noLz4, shaderPatch = !noShader, keepAudio = keepAudio, decodedOnHeap = true)
+            val opts = ConvertOptions(divisor = divisor, lz4 = !noLz4, shaderPatch = !noShader, keepAudio = keepAudio, bakeUserValues = !noBake, decodedOnHeap = true)
             val rt = Runtime.getRuntime()
             val need = Admission.need(plan, divisor, opts.lz4, opts.decodedOnHeap)
             Admission.problem(need, rt.maxMemory() - (rt.totalMemory() - rt.freeMemory()), outFile.absoluteFile.parentFile?.usableSpace, divisor)?.let {
@@ -82,7 +84,7 @@ object ConvertCli {
 
     private fun usage(msg: String): Int {
         err("error: $msg")
-        err("usage: java -jar we-spike.jar convert DIR OUT [--reduction 1|2|4 | --quality auto|original|half|quarter [--screen PX]] [--no-lz4] [--no-shader-patch] [--keep-audio] [--work DIR]")
+        err("usage: java -jar we-spike.jar convert DIR OUT [--reduction 1|2|4 | --quality auto|original|half|quarter [--screen PX]] [--no-lz4] [--no-shader-patch] [--no-bake] [--keep-audio] [--work DIR]")
         return 2
     }
 }

@@ -25,7 +25,12 @@ object Admission {
         val d = if (t.reducible) divisor else 1
         val outS = Pixels.reduce(s, d)
         val outBytes = 4L * outS.width * outS.height
-        val decoded = if (decodedOnHeap) 4L * s.width * s.height else 0L
+        // DXT is decoded a 4-row strip at a time, on the heap; PNG/JPEG whole, on the heap only with ImageIO.
+        val decoded = when {
+            t.kind == TexKind.BLOCK_COMPRESSED -> 16L * s.width
+            decodedOnHeap -> 4L * s.width * s.height
+            else -> 0L
+        }
         val rows = if (d > 1) 4L * s.width * (s.height / outS.height + 2) else 0L
         val compressed = if (lz4) outBytes + outBytes / 255 + 16 + LZ4_TABLE else 0L
         return t.entryBytes + t.payloadBytes + decoded + outBytes + rows + compressed
@@ -38,7 +43,7 @@ object Admission {
         var spool = 0L
         var replacedEntries = 0L
         for (t in plan.textures) {
-            if (t.kind != TexKind.MATERIALIZE) continue
+            if (!t.kind.decodes) continue
             val h = heapFor(t, divisor, lz4, decodedOnHeap)
             if (h > heap) {
                 heap = h

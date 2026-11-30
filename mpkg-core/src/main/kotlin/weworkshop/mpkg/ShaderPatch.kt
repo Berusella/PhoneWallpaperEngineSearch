@@ -6,12 +6,28 @@ package weworkshop.mpkg
  * line ends; the file's CRLF style is put back afterwards. The bytes are read as ISO-8859-1, so
  * anything non-ASCII (comments) round-trips exactly. Unchanged files are copied byte for byte.
  */
+/** Which stage a shader file is for (from its extension); some rules apply to one stage only. */
+enum class ShaderStage {
+    VERTEX, FRAGMENT, OTHER;
+
+    companion object {
+        fun of(name: String): ShaderStage = when (PkgFormat.extension(name)) {
+            "frag" -> FRAGMENT
+            "vert" -> VERTEX
+            else -> OTHER
+        }
+    }
+}
+
 interface ShaderRule {
     /** Short name for the log ("int-literal", "common-blur"). */
     val name: String
 
     /** Returns the new text and the number of edits (0: [text] unchanged). */
     fun apply(text: String): Pair<String, Int>
+
+    /** As [apply]; rules that depend on the stage override this. */
+    fun apply(text: String, stage: ShaderStage): Pair<String, Int> = apply(text)
 }
 
 class ShaderPatchResult(val bytes: ByteArray, val edits: Int, val fired: Map<String, Int>) {
@@ -19,17 +35,24 @@ class ShaderPatchResult(val bytes: ByteArray, val edits: Int, val fired: Map<Str
 }
 
 object ShaderPatcher {
-    /** In this order (the order of the experiment's Converter.patchShader). */
-    val RULES: List<ShaderRule> = listOf(IntLiteralRule, CommonBlurRule)
+    /**
+     * In this order: the experiment's Converter.patchShader (int-literal, common-blur), then its
+     * Converter2 ShaderExt rules in their order. Files that worked on the phone came from exactly
+     * this sequence.
+     */
+    val RULES: List<ShaderRule> = listOf(
+        IntLiteralRule, CommonBlurRule,
+        SampleKeywordRule, GodraysSamplesRule, FloatSuffixRule, MixTruncationRule, BuiltinRedefinitionRule, FragPositionRule, TanhRule,
+    )
 
-    fun patch(src: ByteArray, rules: List<ShaderRule> = RULES): ShaderPatchResult {
+    fun patch(src: ByteArray, rules: List<ShaderRule> = RULES, stage: ShaderStage = ShaderStage.OTHER): ShaderPatchResult {
         val s = String(src, Charsets.ISO_8859_1)
         val crlf = s.contains("\r\n")
         var text = if (crlf) s.replace("\r\n", "\n") else s
         var edits = 0
         val fired = LinkedHashMap<String, Int>()
         for (r in rules) {
-            val (out, n) = r.apply(text)
+            val (out, n) = r.apply(text, stage)
             if (n > 0) {
                 fired[r.name] = n
                 edits += n
