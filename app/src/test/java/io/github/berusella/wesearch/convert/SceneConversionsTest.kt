@@ -22,6 +22,9 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
+private fun le(b: ByteArray, p: Int): Int =
+    (b[p].toInt() and 0xff) or ((b[p + 1].toInt() and 0xff) shl 8) or ((b[p + 2].toInt() and 0xff) shl 16) or ((b[p + 3].toInt() and 0xff) shl 24)
+
 /**
  * The conversion manager on the JVM with a fake image format (8 bytes of size, then RGBA), so
  * no PNG decoder is needed: queueing one at a time, records in converted.json, replacing an
