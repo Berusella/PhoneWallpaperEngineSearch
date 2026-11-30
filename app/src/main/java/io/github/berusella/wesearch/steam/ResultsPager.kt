@@ -4,6 +4,7 @@ import io.github.berusella.wesearch.logic.FilterState
 import io.github.berusella.wesearch.logic.Filters
 import io.github.berusella.wesearch.logic.PageMark
 import io.github.berusella.wesearch.logic.ResultsLogic
+import io.github.berusella.wesearch.logic.SizeFilter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -30,6 +31,16 @@ data class BrowseResults(
     val refreshing: Boolean = false,
     /** Showing the results saved on disk, not yet confirmed by Steam. */
     val restored: Boolean = false,
+    /** The size limit of what is on screen (MB), null for Any; [total] doesn't account for it. */
+    val maxSizeMb: Int? = null,
+    /** Items the size limit left out so far (de-duplicated). */
+    val hidden: Int = 0,
+    /**
+     * The last load asked Steam for [ResultsPager.MAX_EXTRA_PAGES] extra pages and still
+     * couldn't fill a page under the size limit: scrolling doesn't load more until the user
+     * asks ([ResultsPager.continueLoading]).
+     */
+    val paused: Boolean = false,
 )
 
 /**
@@ -37,6 +48,13 @@ data class BrowseResults(
  * generation counter drops answers for a query that is no longer on screen (and the request
  * itself is cancelled); de-duplicated ids; has_more trusted over the total, with a safety stop
  * after 3 pages that add nothing new. Page boundaries are kept for the trimmed disk cache.
+ *
+ * The size limit ([FilterState.maxSizeMb]) is applied here, because Steam can't filter by
+ * size: each Steam page is split into shown and hidden items. One load (first page or a
+ * load-more) keeps asking for the next Steam page until it has added [perPage] shown items,
+ * Steam has no more, or it has asked for [MAX_EXTRA_PAGES] pages beyond the first; then it
+ * stops with [BrowseResults.paused] so an all-too-big catalogue never loops. Every Steam page
+ * gets its own page mark, so the cursor always points right after what was looked at.
  *
  * Call from one thread (the main thread in the app); requests run on the repository's IO
  * dispatcher.
@@ -56,6 +74,11 @@ class ResultsPager(
     private var job: Job? = null
     private var filter: FilterState = Filters.DEFAULT_STATE
     private var query: WorkshopQuery? = null
+    /** The Steam query's identity (no size limit): the page cache key. */
+    private var steamKey: String = ""
+    private var maxMb: Int? = null
+    /** Ids the size limit left out, so a duplicate on a later page isn't counted twice. */
+    private val hiddenIds = HashSet<Long>()
     private var cursor: String? = WorkshopQuery.FIRST_CURSOR
     private val pages = mutableListOf<PageMark>()
     private var noNewStreak = 0
@@ -78,10 +101,13 @@ class ResultsPager(
         job = null
         filter = f
         query = Filters.toWorkshopQuery(f, perPage)
+        steamKey = Filters.steamKey(f)
+        maxMb = f.maxSizeMb
+        hiddenIds.clear()
         cursor = WorkshopQuery.FIRST_CURSOR
         pages.clear()
         noNewStreak = 0
-        _state.value = BrowseResults(key = key, hasMore = true)
+        _state.value = BrowseResults(key = key, hasMore = true, maxSizeMb = maxMb)
     }
 
     /** Puts a saved result set on screen (cold start). False if it doesn't belong to [f]. */
@@ -92,29 +118,56 @@ class ResultsPager(
         val items = ResultsLogic.dedupeItems(emptySet(), cache.items.map { it.toItem() })
         cursor = cache.cursor
         val more = cache.hasMore && cache.cursor != null
-        pages += PageMark(items.size, cursor, more)
-        _state.value = BrowseResults(key = key, items = items, total = cache.total, hasMore = more, restored = true)
+        val hidden = cache.hidden.coerceAtLeast(0)
+        pages += PageMark(items.size, cursor, more, hidden)
+        _state.value = BrowseResults(
+            key = key, items = items, total = cache.total, hasMore = more, restored = true, maxSizeMb = maxMb, hidden = hidden,
+        )
         return true
     }
 
-    /** The next page, if there is one and nothing is loading or failed. */
+    /** The next page, if there is one and nothing is loading, failed or paused at the size cap. */
     fun loadMore() {
         val s = _state.value
-        if (s.loading || s.refreshing || !s.hasMore || s.error != null) return
+        if (s.loading || s.refreshing || !s.hasMore || s.error != null || s.paused) return
+        loadNext()
+    }
+
+    /** "Keep looking" after a load stopped at the size cap: the next round of Steam pages. */
+    fun continueLoading() {
+        val s = _state.value
+        if (!s.paused || s.loading || s.refreshing || !s.hasMore) return
+        _state.value = s.copy(paused = false)
         loadNext()
     }
 
     private fun loadNext() {
         val q = query ?: return
-        val c = cursor ?: return
+        val first = cursor ?: return
         val myGen = gen
-        val key = _state.value.key
-        _state.value = _state.value.copy(loading = true, error = null)
+        val key = steamKey
+        _state.value = _state.value.copy(loading = true, error = null, paused = false)
         job = scope.launch {
+            var c = first
             try {
-                val page = repo.page(q, key, c)
-                if (myGen != gen) return@launch
-                append(page)
+                var requests = 0
+                var shown = 0
+                var paused = false
+                while (true) {
+                    val page = repo.page(q, key, c)
+                    if (myGen != gen) return@launch
+                    requests++
+                    shown += append(page)
+                    val next = cursor
+                    // Without a size limit one Steam page is one load, as before.
+                    if (maxMb == null || shown >= perPage || !_state.value.hasMore || next == null) break
+                    if (requests > MAX_EXTRA_PAGES) {
+                        paused = true
+                        break
+                    }
+                    c = next
+                }
+                _state.value = _state.value.copy(loading = false, paused = paused)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -138,16 +191,26 @@ class ResultsPager(
         }
     }
 
-    private fun append(page: Page) {
+    /**
+     * Adds a Steam page's new items: those under the size limit to the list, the rest to the
+     * hidden count. Leaves [BrowseResults.loading] as it is (the load may go on). Returns how
+     * many items were added to the list.
+     */
+    private fun append(page: Page): Int {
         val s = _state.value
-        val fresh = ResultsLogic.dedupeItems(s.items.mapTo(HashSet()) { it.id }, page.items)
+        val seen = s.items.mapTo(HashSet()) { it.id }.apply { addAll(hiddenIds) }
+        val fresh = ResultsLogic.dedupeItems(seen, page.items)
         noNewStreak = if (fresh.isEmpty()) noNewStreak + 1 else 0
         val more = page.hasMore && noNewStreak < MAX_EMPTY_PAGES
         cursor = page.nextCursor
-        val items = s.items + fresh
-        pages += PageMark(items.size, cursor, more)
-        _state.value = s.copy(items = items, total = page.total, hasMore = more, loading = false, error = null)
+        val (shown, larger) = fresh.partition { SizeFilter.keeps(it, maxMb) }
+        larger.forEach { hiddenIds += it.id }
+        val items = s.items + shown
+        val hidden = s.hidden + larger.size
+        pages += PageMark(items.size, cursor, more, hidden)
+        _state.value = s.copy(items = items, total = page.total, hasMore = more, error = null, hidden = hidden)
         onChanged()
+        return shown.size
     }
 
     /** Retry after an error: the failed page again, or the quiet refresh of restored results. */
@@ -175,7 +238,7 @@ class ResultsPager(
     fun refreshQuietly(nearTop: () -> Boolean) {
         val q = query ?: return
         val myGen = gen
-        val key = _state.value.key
+        val key = steamKey
         job?.cancel()
         _state.value = _state.value.copy(refreshing = true, loading = false, error = null)
         job = scope.launch {
@@ -183,8 +246,9 @@ class ResultsPager(
                 val page = repo.page(q, key, WorkshopQuery.FIRST_CURSOR, fresh = true)
                 if (myGen != gen) return@launch
                 val s = _state.value
-                val sameStart = page.items.take(6).map { it.id } == s.items.take(6).map { it.id }
-                if (sameStart && s.items.size >= page.items.size) {
+                val visible = page.items.filter { SizeFilter.keeps(it, maxMb) }
+                val sameStart = visible.take(6).map { it.id } == s.items.take(6).map { it.id }
+                if (sameStart && s.items.size >= visible.size) {
                     _state.value = s.copy(total = page.total, refreshing = false, restored = false)
                 } else if (nearTop()) {
                     applyFresh(page)
@@ -204,7 +268,7 @@ class ResultsPager(
     fun refresh() {
         val q = query ?: return
         val myGen = gen
-        val key = _state.value.key
+        val key = steamKey
         job?.cancel()
         _state.value = _state.value.copy(refreshing = true, loading = false, error = null)
         job = scope.launch {
@@ -223,12 +287,16 @@ class ResultsPager(
 
     private fun applyFresh(page: Page) {
         gen++
-        val items = ResultsLogic.dedupeItems(emptySet(), page.items)
+        val (items, larger) = ResultsLogic.dedupeItems(emptySet(), page.items).partition { SizeFilter.keeps(it, maxMb) }
+        hiddenIds.clear()
+        larger.forEach { hiddenIds += it.id }
         cursor = page.nextCursor
         noNewStreak = 0
         pages.clear()
-        pages += PageMark(items.size, cursor, page.hasMore)
-        _state.value = BrowseResults(key = _state.value.key, items = items, total = page.total, hasMore = page.hasMore)
+        pages += PageMark(items.size, cursor, page.hasMore, larger.size)
+        _state.value = BrowseResults(
+            key = _state.value.key, items = items, total = page.total, hasMore = page.hasMore, maxSizeMb = maxMb, hidden = larger.size,
+        )
         onChanged()
     }
 
@@ -243,11 +311,15 @@ class ResultsPager(
             firstVisible = firstVisible.coerceIn(0, maxOf(0, t.items.size - 1)),
             items = t.items.map { CachedItem.of(it) },
             firstPage = first?.let { CachedPageMark(minOf(it.end, t.items.size), it.cursor, it.hasMore) },
+            hidden = t.hidden,
         )
     }
 
     companion object {
         /** grid.js: stop after this many pages in a row without new items. */
         const val MAX_EMPTY_PAGES = 3
+
+        /** Under a size limit, one load asks Steam for at most this many pages after its first. */
+        const val MAX_EXTRA_PAGES = 5
     }
 }

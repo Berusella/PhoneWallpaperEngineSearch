@@ -185,6 +185,8 @@ data class CachedResults(
     val items: List<CachedItem> = emptyList(),
     /** End of the first page, so an oversized cache can fall back to it. */
     val firstPage: CachedPageMark? = null,
+    /** Items the size limit left out before [cursor] (the limit itself is part of [key]). */
+    val hidden: Int = 0,
 ) {
     companion object {
         const val VERSION = 1

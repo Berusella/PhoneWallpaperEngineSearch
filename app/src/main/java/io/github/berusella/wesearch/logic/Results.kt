@@ -40,10 +40,13 @@ object SortMenu {
         else state.copy(sort = value)
 }
 
-/** One loaded page's end in the result list, for [ResultsLogic.trimForCache]. */
-data class PageMark(val end: Int, val cursor: String?, val hasMore: Boolean)
+/**
+ * One loaded page's end in the result list, for [ResultsLogic.trimForCache]. [hidden] counts
+ * the items the size limit left out up to this page (all pages so far, not just this one).
+ */
+data class PageMark(val end: Int, val cursor: String?, val hasMore: Boolean, val hidden: Int = 0)
 
-data class Trimmed(val items: List<WorkshopItem>, val cursor: String?, val hasMore: Boolean)
+data class Trimmed(val items: List<WorkshopItem>, val cursor: String?, val hasMore: Boolean, val hidden: Int = 0)
 
 object ResultsLogic {
     /** Results kept in the on-disk cache (CACHE_MAX_ITEMS). */
@@ -61,8 +64,8 @@ object ResultsLogic {
      */
     fun trimForCache(items: List<WorkshopItem>, pages: List<PageMark>, max: Int = CACHE_MAX_ITEMS): Trimmed {
         val last = pages.lastOrNull()
-        if (items.size <= max) return Trimmed(items.toList(), last?.cursor, last?.hasMore ?: false)
-        val cut = pages.lastOrNull { it.end <= max } ?: return Trimmed(items.take(max), null, false)
-        return Trimmed(items.take(cut.end), cut.cursor, cut.hasMore)
+        if (items.size <= max) return Trimmed(items.toList(), last?.cursor, last?.hasMore ?: false, last?.hidden ?: 0)
+        val cut = pages.lastOrNull { it.end <= max } ?: return Trimmed(items.take(max), null, false, 0)
+        return Trimmed(items.take(cut.end), cut.cursor, cut.hasMore, cut.hidden)
     }
 }
