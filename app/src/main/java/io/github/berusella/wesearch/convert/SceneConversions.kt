@@ -265,6 +265,8 @@ class SceneConversions(
             val extra = File(dir, SceneConverter.PROJECT_JSON).length() + 2_000_000
             val need = Admission.need(plan, divisor, opts.lz4, opts.decodedOnHeap, extra)
             val free = listOfNotNull(env.freeBytes(outDir), env.freeBytes(env.workDir().parentFile ?: outDir)).minOrNull()
+            // The heap still holds garbage from an earlier conversion: when it looks short, collect once and look again.
+            if (Admission.problem(need, env.availableHeap(), free, divisor) != null) System.gc()
             Admission.problem(need, env.availableHeap(), free, divisor)?.let { throw ConvertException(it) }
             log(
                 "Converter: $id at ${req.quality.label} (divisor $divisor); ${plan.toMaterialize} texture(s), largest ${plan.largestColour ?: "none"}; " +

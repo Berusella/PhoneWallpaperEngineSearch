@@ -284,8 +284,10 @@ class ConvertSmokeTest {
             writeScene(root, cancelId, "Cancel me", (1..3).map { "materials/c$it.tex" to texPng(bigPng, bw, bh) })
             graph.conversions.start(ConvertRequest(cancelId, "Cancel me", Quality.ORIGINAL))
             compose.waitUntil(timeoutMillis = 30_000) {
-                graph.conversions.state.value.running?.progress?.step == weworkshop.mpkg.ConvertProgress.Step.TEXTURE
+                val st = graph.conversions.state.value
+                st.running?.progress?.step == weworkshop.mpkg.ConvertProgress.Step.TEXTURE || !st.busy
             }
+            graph.conversions.state.value.failures[cancelId]?.let { throw AssertionError("the cancel scene failed before it could be cancelled: ${it.reason}") }
             graph.conversions.cancel(cancelId)
             waitIdle(graph)
             val left = out.list()!!.filter { it.startsWith("$cancelId") || it.startsWith(".$cancelId") }
