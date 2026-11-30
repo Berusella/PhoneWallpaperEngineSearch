@@ -15,6 +15,7 @@ import io.github.berusella.wesearch.logic.Presets
 import io.github.berusella.wesearch.logic.QuickToggles
 import io.github.berusella.wesearch.logic.RawFilterState
 import io.github.berusella.wesearch.logic.SortMenu
+import io.github.berusella.wesearch.logic.TagValue
 import io.github.berusella.wesearch.steam.BrowseResults
 import io.github.berusella.wesearch.steam.CatalogRepository
 import io.github.berusella.wesearch.steam.LinkState
@@ -178,6 +179,26 @@ class BrowseViewModel(
         debounceJob?.cancel()
         _search.value = ""
         commit(Filters.DEFAULT_STATE)
+    }
+
+    /**
+     * A tag button on the detail screen: includes "Group:Tag" [key] (an excluded tag flips to
+     * included) and reloads. Returns the filter before, for Undo, or null when Browse already
+     * includes it (nothing changes).
+     */
+    fun includeTag(key: String): FilterState? {
+        val before = _filter.value
+        if (before.tags[key] == TagValue.INC) return null
+        debounceJob?.cancel()
+        commit(Filters.setTag(before, key, TagValue.INC))
+        return before
+    }
+
+    /** Undo of [includeTag]: the earlier filter (and its search text) back. */
+    fun restoreFilter(state: FilterState) {
+        debounceJob?.cancel()
+        _search.value = state.q
+        commit(state)
     }
 
     private fun commit(next: FilterState, fromQuick: Boolean = false) {

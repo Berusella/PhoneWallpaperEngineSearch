@@ -18,6 +18,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
+import coil3.serviceLoaderEnabled
 import coil3.compose.AsyncImage
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
@@ -38,6 +39,10 @@ object Thumbnails {
     const val GRID_SIZE = 360
     const val LIST_SIZE = 128
     const val DETAIL_SIZE = 960
+    const val DETAIL_SIZE_LARGE = 1280
+
+    /** The resizer size for a full-width preview on a screen [widthPx] wide: 960 up to about 1100 px, else 1280. */
+    fun detailSize(widthPx: Int): Int = if (widthPx <= 1100) DETAIL_SIZE else DETAIL_SIZE_LARGE
     const val DISK_CACHE_BYTES = 250L * 1024 * 1024
 
     private val STEAM_IMAGES = Regex("^https://images\\.steamusercontent\\.com/")
@@ -51,6 +56,9 @@ object Thumbnails {
 
     fun newImageLoader(context: Context): ImageLoader {
         return ImageLoader.Builder(context)
+            // Only what is added here: coil-gif's animated decoder must not be picked up for
+            // every request (grids show the first frame); the detail screen asks for it per request.
+            .serviceLoaderEnabled(false)
             // OkHttp with its default timeouts; the client is created lazily on the first request.
             .components { add(OkHttpNetworkFetcherFactory()) }
             .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.15).build() }

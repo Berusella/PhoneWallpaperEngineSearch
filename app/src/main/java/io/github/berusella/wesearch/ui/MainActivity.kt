@@ -25,7 +25,8 @@ import io.github.berusella.wesearch.log.AppLog
 import io.github.berusella.wesearch.ui.browse.BrowseViewModel
 import io.github.berusella.wesearch.ui.settings.ScreenActions
 import io.github.berusella.wesearch.ui.theme.WeTheme
-import weworkshop.steam.WorkshopItem
+import io.github.berusella.wesearch.logic.DetailText
+import java.time.LocalDate
 
 /**
  * The only activity. It wires the app graph's state into [AppRoot] and turns screen actions
@@ -39,6 +40,18 @@ class MainActivity : ComponentActivity() {
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             AppLog.i("Notification permission: ${if (granted) "granted" else "denied"}")
+        }
+
+    /** Favorites export: the user picks where the file goes (Storage Access Framework). */
+    private val exportLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+            if (uri != null) WeApp.graph(this).favorites.exportTo { contentResolver.openOutputStream(uri, "wt") }
+        }
+
+    /** Favorites import: a file from this app or the web app's export. */
+    private val importLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) WeApp.graph(this).favorites.importFrom { contentResolver.openInputStream(uri) }
         }
 
     private val browse: BrowseViewModel by viewModels {
@@ -79,6 +92,21 @@ class MainActivity : ComponentActivity() {
             clearLog = AppLog::clear,
         )
 
+        val platform = PlatformActions(
+            openUrl = ::openUrl,
+            openSteamPage = ::openOnSteam,
+            copyText = ::copyText,
+            openStorageSettings = ::openStorageSettings,
+            exportFavorites = {
+                graph.favorites.clearMessage()
+                launchSafely { exportLauncher.launch("we-favorites-${LocalDate.now()}.json") }
+            },
+            importFavorites = {
+                graph.favorites.clearMessage()
+                launchSafely { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
+            },
+        )
+
         setContent {
             WeTheme {
                 AppRoot(
@@ -86,7 +114,7 @@ class MainActivity : ComponentActivity() {
                     browse = browse,
                     settingsActions = settingsActions,
                     storageGranted = storageGranted.value,
-                    onOpenSteam = ::openOnSteam,
+                    platform = platform,
                 )
             }
         }
@@ -111,15 +139,44 @@ class MainActivity : ComponentActivity() {
             loggedStorage = true
         }
         storageGranted.value = granted
+        WeApp.graph(this).storageGranted.value = granted
     }
 
     private var loggedStorage = false
 
-    private fun openOnSteam(item: WorkshopItem) {
+    /** The item's Steam page: built from the numeric id and checked before it goes to another app. */
+    private fun openOnSteam(id: Long) {
+        val url = DetailText.steamPageUrl(id)
+        if (!DetailText.isSteamPageUrl(url)) return
+        view(url!!, "No app can open the Steam page")
+    }
+
+    /** A link from a description or a preview: plain http(s) only, nothing else leaves the app. */
+    private fun openUrl(url: String) {
+        if (!DetailText.isWebUrl(url)) {
+            AppLog.i("Refused to open a link that is not http(s)")
+            return
+        }
+        view(url, "No app can open this link")
+    }
+
+    private fun view(url: String, missing: String) {
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.steamUrl)))
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
         } catch (_: ActivityNotFoundException) {
-            toast("No app can open the Steam page")
+            toast(missing)
+        }
+    }
+
+    private fun copyText(label: String, text: String) {
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+
+    private fun launchSafely(launch: () -> Unit) {
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            toast("No app on this phone can pick a file")
         }
     }
 

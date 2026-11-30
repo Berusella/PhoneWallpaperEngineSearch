@@ -25,6 +25,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -334,13 +335,18 @@ fun WeButton(
     enabled: Boolean = true,
     /** What a screen reader says instead of [text] ("Delete preset Phone"). */
     description: String? = null,
+    /** An icon before the text, only where it carries meaning (the filled or outlined heart). */
+    icon: ImageVector? = null,
+    /** Overrides the text colour (accent for a toast's action). */
+    textColor: Color? = null,
 ) {
-    val (bg, fg) = when (kind) {
+    val (bg, fg0) = when (kind) {
         WeButtonKind.PRIMARY -> WeColors.accent to WeColors.accentInk
         WeButtonKind.FILLED -> WeColors.surface3 to WeColors.text
         WeButtonKind.QUIET, WeButtonKind.TEXT -> Color.Transparent to WeColors.text
         WeButtonKind.DANGER -> Color.Transparent to WeColors.exc
     }
+    val fg = textColor ?: fg0
     val textual = kind == WeButtonKind.TEXT || kind == WeButtonKind.DANGER
     Box(
         modifier
@@ -353,21 +359,35 @@ fun WeButton(
             .padding(horizontal = if (textual) 8.dp else 14.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text,
-            style = if (kind == WeButtonKind.PRIMARY) WeType.strong else WeType.label,
-            color = if (enabled) fg else fg.copy(alpha = 0.45f),
-            textAlign = TextAlign.Center,
-            modifier = if (description != null) Modifier.clearAndSetSemantics { } else Modifier,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = if (enabled) fg else fg.copy(alpha = 0.45f), modifier = Modifier.size(18.dp))
+            }
+            Text(
+                text,
+                style = if (kind == WeButtonKind.PRIMARY) WeType.strong else WeType.label,
+                color = if (enabled) fg else fg.copy(alpha = 0.45f),
+                textAlign = TextAlign.Center,
+                modifier = if (description != null) Modifier.clearAndSetSemantics { } else Modifier,
+            )
+        }
     }
 }
 
-/** Warning note: warn icon plus text in the warn colour (Web/Application, above 1080p, decoder limits). */
+/** Warning note: warn icon plus text in the warn colour (Web/Application, above 1080p, decoder limits); [lead] in bold. */
 @Composable
-fun WarningNote(text: String, modifier: Modifier = Modifier) {
+fun WarningNote(text: String, modifier: Modifier = Modifier, lead: String? = null) {
     Row(modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(WeIcons.warning, contentDescription = "Warning", tint = WeColors.warn, modifier = Modifier.padding(top = 1.dp).size(18.dp))
-        Text(text, style = WeType.body, color = WeColors.warn, modifier = Modifier.weight(1f))
+        val body = if (lead == null) {
+            androidx.compose.ui.text.AnnotatedString(text)
+        } else {
+            buildAnnotatedString {
+                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(lead) }
+                append(" ")
+                append(text)
+            }
+        }
+        Text(body, style = WeType.body, color = WeColors.warn, modifier = Modifier.weight(1f))
     }
 }

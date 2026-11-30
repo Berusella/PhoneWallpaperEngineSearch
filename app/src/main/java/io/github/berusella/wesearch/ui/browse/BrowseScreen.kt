@@ -101,6 +101,8 @@ class BrowseActions(
     val onDefaults: () -> Unit = {},
     val onOpen: (WorkshopItem) -> Unit = {},
     val onScrolled: (Int) -> Unit = {},
+    /** The heart on a tile; null hides the hearts. */
+    val onFavorite: ((WorkshopItem) -> Unit)? = null,
 )
 
 /** Grid items before the first tile (the result count line). */
@@ -133,6 +135,7 @@ fun BrowseScreen(
     layout: BrowseLayout = BrowseLayout.G3,
     bar: BarAutoHide = rememberBarAutoHide(),
     isDownloaded: (Long) -> Boolean = { false },
+    favorites: Set<Long> = emptySet(),
 ) {
     val density = LocalDensity.current
     val focus = LocalFocusManager.current
@@ -184,7 +187,7 @@ fun BrowseScreen(
                     modifier = Modifier.fillMaxSize(),
                     indicator = { FlatIndicator(ptr, refreshing, Modifier.align(Alignment.TopCenter).padding(top = top)) },
                 ) {
-                    ResultsGrid(results, link, actions, gridState, layout, top, isDownloaded)
+                    ResultsGrid(results, link, actions, gridState, layout, top, isDownloaded, favorites)
                 }
             }
             error != null -> Box(Modifier.padding(top = top)) { FirstLoadError(error, link, actions.onRetry) }
@@ -239,8 +242,10 @@ private fun ResultsGrid(
     layout: BrowseLayout,
     top: Dp,
     isDownloaded: (Long) -> Boolean,
+    favorites: Set<Long>,
 ) {
     val items = results.items
+    val onFavorite = actions.onFavorite
     // Infinite scroll: near the end of what is loaded, ask for the next page. Keyed on the
     // item count so a page that leaves the end on screen asks again.
     LaunchedEffect(gridState) {
@@ -272,10 +277,10 @@ private fun ResultsGrid(
             if (list) {
                 WorkshopListRow(
                     item = item,
-                    favorite = false,
+                    favorite = item.id in favorites,
                     downloaded = isDownloaded(item.id),
                     onClick = { actions.onOpen(item) },
-                    onFavorite = null,
+                    onFavorite = onFavorite?.let { f -> { f(item) } },
                     modifier = Modifier.testTag(BROWSE_TILE_TAG),
                     image = { Thumb(item.previewUrl, Thumbnails.LIST_SIZE, Modifier.matchParentSize()) },
                 )
@@ -283,10 +288,10 @@ private fun ResultsGrid(
                 WorkshopTile(
                     item = item,
                     density = layout.density,
-                    favorite = false,
+                    favorite = item.id in favorites,
                     downloaded = isDownloaded(item.id),
                     onClick = { actions.onOpen(item) },
-                    onFavorite = null,
+                    onFavorite = onFavorite?.let { f -> { f(item) } },
                     modifier = Modifier.testTag(BROWSE_TILE_TAG),
                     image = { Thumb(item.previewUrl, Thumbnails.GRID_SIZE, Modifier.matchParentSize()) },
                 )

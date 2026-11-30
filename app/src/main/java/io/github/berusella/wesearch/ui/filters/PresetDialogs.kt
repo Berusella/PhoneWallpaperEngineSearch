@@ -125,7 +125,7 @@ fun PresetDialogContent(
 }
 
 @Composable
-private fun DialogCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+internal fun DialogCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val shape = RoundedCornerShape(6.dp)
     Column(
         modifier
@@ -139,12 +139,12 @@ private fun DialogCard(modifier: Modifier = Modifier, content: @Composable () ->
 }
 
 @Composable
-private fun DialogTitle(text: String) {
+internal fun DialogTitle(text: String) {
     Text(text, style = WeType.title, color = WeColors.text, modifier = Modifier.padding(end = WeSpacing.gutter).semantics { heading() })
 }
 
 @Composable
-private fun DialogButtons(onCancel: () -> Unit, action: @Composable () -> Unit) {
+internal fun DialogButtons(onCancel: () -> Unit, action: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)) {
         WeButton("Cancel", onClick = onCancel, kind = WeButtonKind.TEXT)
         action()

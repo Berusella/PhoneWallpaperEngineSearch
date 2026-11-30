@@ -1,0 +1,133 @@
+package io.github.berusella.wesearch.ui.detail
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import io.github.berusella.wesearch.download.DlButton
+import io.github.berusella.wesearch.download.DlButtons
+import io.github.berusella.wesearch.logic.DetailText
+import io.github.berusella.wesearch.ui.components.WeButton
+import io.github.berusella.wesearch.ui.components.WeButtonKind
+import io.github.berusella.wesearch.ui.components.WeIcons
+import io.github.berusella.wesearch.ui.theme.WeColors
+import io.github.berusella.wesearch.ui.theme.WeShapes
+import io.github.berusella.wesearch.ui.theme.WeType
+
+const val DETAIL_DOWNLOAD_TAG = "detail-download"
+
+class DownloadBoxActions(
+    val onDownload: () -> Unit = {},
+    val onCancel: () -> Unit = {},
+    val onCopyPath: (String) -> Unit = {},
+    val onSignIn: () -> Unit = {},
+    val onAllowStorage: () -> Unit = {},
+)
+
+/**
+ * The detail screen's download box (DESIGN.md "Download box"): the button alone while idle; a
+ * line with the percentage, Cancel and a thin bar while it runs; the folder with Copy path
+ * once done, then the import hint and the sound fact (said here once, not on every item).
+ */
+@Composable
+fun DownloadBox(state: DlButton, actions: DownloadBoxActions, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .testTag(DETAIL_DOWNLOAD_TAG)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        when (state) {
+            is DlButton.Ready -> WeButton("Download", onClick = actions.onDownload, kind = WeButtonKind.PRIMARY, modifier = Modifier.fillMaxWidth())
+            DlButton.NeedsSignIn -> {
+                WeButton("Sign in to download", onClick = actions.onSignIn, kind = WeButtonKind.FILLED, modifier = Modifier.fillMaxWidth())
+                Hint("Downloads need a Steam account; browsing doesn't. The button opens Settings, where you sign in under Account.")
+            }
+            DlButton.NeedsStorage -> {
+                WeButton("Allow file access to download", onClick = actions.onAllowStorage, kind = WeButtonKind.FILLED, modifier = Modifier.fillMaxWidth())
+                Hint("Downloads go to Download/WE-Workshop/, which needs All files access. Turn it on, then come back.")
+            }
+            is DlButton.Running -> {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(DlButtons.runningLabel(state), style = WeType.strong.copy(fontFeatureSettings = "tnum"), color = WeColors.text)
+                        if (state.percent != null && !state.cancelling) Text(state.stage, style = WeType.caption, color = WeColors.text2)
+                    }
+                    WeButton("Cancel", onClick = actions.onCancel, kind = WeButtonKind.TEXT, enabled = !state.cancelling)
+                }
+                ProgressBar(state.percent)
+            }
+            is DlButton.Done -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(WeIcons.check, contentDescription = null, tint = WeColors.ok, modifier = Modifier.size(18.dp))
+                    Text("Downloaded", style = WeType.strong, color = WeColors.ok)
+                }
+                Text(state.path, style = WeType.mono, color = WeColors.text2)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    WeButton("Copy path", onClick = { actions.onCopyPath(state.path) }, kind = WeButtonKind.TEXT)
+                }
+                Hint("Import this folder in the Wallpaper Engine app. ${DetailText.SILENT_NOTE}")
+            }
+            is DlButton.Failed -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(WeIcons.warning, contentDescription = null, tint = WeColors.warn, modifier = Modifier.size(18.dp))
+                    Text(if (state.cancelled) "Download cancelled" else "Download failed", style = WeType.strong, color = WeColors.warn)
+                }
+                if (!state.cancelled) Text(state.reason.replaceFirstChar { it.uppercase() }, style = WeType.body, color = WeColors.text2)
+                WeButton(
+                    if (state.cancelled) "Download" else "Retry",
+                    onClick = actions.onDownload,
+                    kind = WeButtonKind.PRIMARY,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Hint(text: String) {
+    Text(text, style = WeType.caption, color = WeColors.text2)
+}
+
+/** 3 dp bar (DESIGN.md: transform scale): accent on surface-3; empty until there is a percentage. */
+@Composable
+private fun ProgressBar(percent: Int?) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(3.dp)
+            .background(WeColors.surface3, WeShapes.tinyMark),
+    ) {
+        if (percent != null) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .graphicsLayer {
+                        scaleX = percent.coerceIn(0, 100) / 100f
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                    }
+                    .background(WeColors.accent, WeShapes.tinyMark),
+            )
+        }
+    }
+}

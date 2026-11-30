@@ -12,7 +12,8 @@ plugins {
 val keystoreFile: String? = System.getenv("ANDROID_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
 // Every CI run gets a higher versionCode (the workflow run number), so each APK installs as an
 // update of the last. Runs on other branches use up numbers too, so versionName shows the same
-// number instead of counting builds: 0.5.<run> is the APK from run <run> (0.4: Browse, 0.5: filters).
+// number instead of counting builds: 0.6.<run> is the APK from run <run> (0.4: Browse, 0.5: filters,
+// 0.6: detail screen and favorites).
 val ciVersionCode: Int = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
 
 android {
@@ -26,7 +27,7 @@ android {
         minSdk = 30
         targetSdk = 36
         versionCode = ciVersionCode
-        versionName = "0.5.$ciVersionCode"
+        versionName = "0.6.$ciVersionCode"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -116,10 +117,12 @@ dependencies {
     implementation(libs.kotlinx.coroutines)
     // results-cache.json (and later favorites, presets, jobs): plain JSON files.
     implementation(libs.kotlinx.serialization.json)
-    // Thumbnails: OkHttp is already in the graph through JavaSteam. No coil-gif: the grid
-    // decodes only the first frame of a GIF preview.
+    // Thumbnails: OkHttp is already in the graph through JavaSteam. Grids decode only the
+    // first frame of a GIF preview; coil-gif's AnimatedImageDecoder is set on one request only,
+    // when the user taps Play on the detail screen (its service-loader entry is switched off).
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
+    implementation(libs.coil.gif)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

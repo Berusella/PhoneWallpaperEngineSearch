@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -41,6 +42,8 @@ import io.github.berusella.wesearch.ui.theme.WeSpacing
 import io.github.berusella.wesearch.ui.theme.WeType
 
 enum class Tab(val label: String) { BROWSE("Browse"), FAVORITES("Favorites"), DOWNLOADS("Downloads") }
+
+fun tabTag(t: Tab) = "tab-" + t.name.lowercase()
 
 /**
  * The tab screens with the bottom navigation: content under the status bar, the 52 dp nav
@@ -79,7 +82,7 @@ private fun BottomNav(tab: Tab, onTab: (Tab) -> Unit) {
                     },
                     selected = t == tab,
                     onClick = { onTab(t) },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).testTag(tabTag(t)),
                 )
             }
         }
@@ -154,15 +157,6 @@ fun BarIcon(icon: ImageVector, description: String, onClick: () -> Unit) {
     ) { Icon(icon, contentDescription = null, tint = WeColors.text, modifier = Modifier.size(22.dp)) }
 }
 
-/** Favorites tab until stage 4. */
-@Composable
-fun FavoritesPlaceholder() {
-    Column(Modifier.fillMaxSize()) {
-        TopBar("Favorites")
-        PlaceholderText("Favorites arrive in a later version. Hearts on the tiles stay hidden until then.")
-    }
-}
-
 /** Downloads tab until stage 5; the gear opens Settings. */
 @Composable
 fun DownloadsPlaceholder(onSettings: () -> Unit) {
@@ -170,8 +164,8 @@ fun DownloadsPlaceholder(onSettings: () -> Unit) {
         TopBar("Downloads", action = { BarIcon(WeIcons.settings, "Settings", onSettings) })
         Column(Modifier.verticalScroll(rememberScrollState())) {
             PlaceholderText(
-                "The download queue arrives in a later version. Until then, download one item by its ID under " +
-                    "Settings, in the Developer section.",
+                "The download queue arrives in a later version. Until then, open a wallpaper and tap Download " +
+                    "(one at a time, signed in), or download by ID under Settings, in the Developer section.",
             )
             WeButton("Open Settings", onClick = onSettings, kind = WeButtonKind.FILLED, modifier = Modifier.padding(horizontal = WeSpacing.section))
         }
