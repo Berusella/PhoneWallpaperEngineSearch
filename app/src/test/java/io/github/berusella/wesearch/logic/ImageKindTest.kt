@@ -37,7 +37,7 @@ class ImageKindTest {
         assertEquals(0, ImageKind.gifFrames(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())))
         // A truncated file still counts what is there.
         val g = gif(3)
-        assertEquals(1, ImageKind.gifFrames(g.copyOf(g.size - 20), max = 100))
+        assertEquals(2, ImageKind.gifFrames(g.copyOf(g.size - 20), max = 100)) // the third frame is cut off
     }
 
     @Test

@@ -51,7 +51,9 @@ class MinifiedSmokeTest {
                 override fun codeNeeded(kind: GuardKind, emailHint: String?, previousRejected: Boolean) {}
                 override fun checkingCode() {}
                 override fun reconnecting() {}
-                override fun log(line: String) = say("auth: $line")
+                override fun log(line: String) {
+                    say("auth: $line")
+                }
             })
             val outcome = try {
                 flow.run()

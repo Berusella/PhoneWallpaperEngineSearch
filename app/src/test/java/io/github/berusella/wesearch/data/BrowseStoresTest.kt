@@ -143,7 +143,7 @@ class BrowseStoresTest {
     fun layoutAndSwitchPersist() {
         val f = file("settings.json")
         val store = SettingsStore(f)
-        assertEquals(AppSettings(), store.load())
+        assertEquals(AppSettings.migrate(AppSettings()), store.load())
         assertEquals(BrowseLayout.G3, store.load().browseLayout)
         store.save(AppSettings(layout = BrowseLayout.LIST.wire, showWebApp = true))
         val back = SettingsStore(f).load()
@@ -157,7 +157,7 @@ class BrowseStoresTest {
         assertEquals(BrowseLayout.G3, SettingsStore(f).load().browseLayout)
         assertEquals("g3", SettingsStore(f).load().layout)
         file("settings.json", "{")
-        assertEquals(AppSettings(), SettingsStore(f).load())
+        assertEquals(AppSettings.migrate(AppSettings()), SettingsStore(f).load())
         assertEquals(BrowseLayout.G2, BrowseLayout.of("g2"))
         assertEquals(BrowseLayout.G3, BrowseLayout.of(null))
     }
