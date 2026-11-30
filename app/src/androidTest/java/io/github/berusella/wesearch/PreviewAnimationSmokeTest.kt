@@ -24,8 +24,9 @@ import org.junit.runner.RunWith
  * screenshots of the preview 700 ms apart: they must differ. A second tap stops it: two more
  * screenshots must be equal. Real screenshots go to emu-gif-1.png and emu-gif-2.png.
  *
- * After the tap only adb input and screenshots are used: the Compose test clock waits for idle,
- * which a running animation may never reach.
+ * After the tap no Compose test call that waits for idle is made (a running animation may never
+ * be idle); the test's frame clock is advanced by hand instead ([pump]), since under the test
+ * rule recomposition only runs when the test advances it.
  */
 @RunWith(AndroidJUnit4::class)
 class PreviewAnimationSmokeTest {
@@ -75,30 +76,39 @@ class PreviewAnimationSmokeTest {
         // Tap the middle of the picture (a real touch event; no Compose test call after this).
         tap(ui, rect.exactCenterX(), rect.exactCenterY())
         val t0 = System.currentTimeMillis()
-        while (System.currentTimeMillis() - t0 < 30_000 && newLines().none { it.contains("Preview animation") }) Thread.sleep(200)
+        while (System.currentTimeMillis() - t0 < 30_000 && newLines().none { it.contains("Preview animation") }) pump(200)
         val animLine = newLines().lastOrNull { it.contains("Preview animation") } ?: "(no animation line)"
         say("gif: $animLine")
-        Thread.sleep(1_000)
+        pump(1_000)
         val a = crop(ui.takeScreenshot(), rect)
-        Thread.sleep(700)
+        pump(700)
         val c = crop(ui.takeScreenshot(), rect)
         val moving = diff(a, c)
         say("gif: after the tap, frames 700 ms apart differ in $moving sampled pixels")
         ui.executeShellCommand("screencap -p /data/local/tmp/emu-gif-1.png").close()
-        Thread.sleep(700)
+        pump(700)
         ui.executeShellCommand("screencap -p /data/local/tmp/emu-gif-2.png").close()
-        Thread.sleep(500)
+        pump(500)
         if (moving == 0) throw AssertionError("the preview did not animate after the tap; $animLine")
 
         // Tap again: it stops on the still picture.
         tap(ui, rect.exactCenterX(), rect.exactCenterY())
-        Thread.sleep(1_500)
+        pump(1_500)
         val s1 = crop(ui.takeScreenshot(), rect)
-        Thread.sleep(700)
+        pump(700)
         val s2 = crop(ui.takeScreenshot(), rect)
         val after = diff(s1, s2)
         say("gif: after the second tap, frames differ in $after sampled pixels (stopped: ${after == 0})")
         if (after != 0) throw AssertionError("the preview kept moving after the second tap")
+    }
+
+    /** Lets [ms] of real time pass while advancing the Compose test clock frame by frame. */
+    private fun pump(ms: Long) {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            compose.mainClock.advanceTimeByFrame()
+            Thread.sleep(16)
+        }
     }
 
     /** A finger tap at screen coordinates, injected and waited for. */
