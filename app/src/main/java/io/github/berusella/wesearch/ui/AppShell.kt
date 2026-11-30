@@ -18,8 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -31,13 +29,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.github.berusella.wesearch.ui.components.WeButton
-import io.github.berusella.wesearch.ui.components.WeButtonKind
 import io.github.berusella.wesearch.ui.components.WeIcons
 import io.github.berusella.wesearch.ui.theme.WeColors
+import io.github.berusella.wesearch.ui.theme.WeShapes
 import io.github.berusella.wesearch.ui.theme.WeSpacing
 import io.github.berusella.wesearch.ui.theme.WeType
 
@@ -50,7 +52,7 @@ fun tabTag(t: Tab) = "tab-" + t.name.lowercase()
  * bar plus the navigation inset at the bottom. Edge to edge; dark only.
  */
 @Composable
-fun AppShell(tab: Tab, onTab: (Tab) -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun AppShell(tab: Tab, onTab: (Tab) -> Unit, modifier: Modifier = Modifier, downloadsBadge: Int = 0, content: @Composable () -> Unit) {
     Column(modifier.fillMaxSize().background(WeColors.bg)) {
         Box(
             Modifier
@@ -58,12 +60,12 @@ fun AppShell(tab: Tab, onTab: (Tab) -> Unit, modifier: Modifier = Modifier, cont
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.statusBars),
         ) { content() }
-        BottomNav(tab, onTab)
+        BottomNav(tab, onTab, downloadsBadge)
     }
 }
 
 @Composable
-private fun BottomNav(tab: Tab, onTab: (Tab) -> Unit) {
+private fun BottomNav(tab: Tab, onTab: (Tab) -> Unit, downloadsBadge: Int) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -82,6 +84,7 @@ private fun BottomNav(tab: Tab, onTab: (Tab) -> Unit) {
                     },
                     selected = t == tab,
                     onClick = { onTab(t) },
+                    badge = if (t == Tab.DOWNLOADS) downloadsBadge else 0,
                     modifier = Modifier.weight(1f).testTag(tabTag(t)),
                 )
             }
@@ -89,14 +92,20 @@ private fun BottomNav(tab: Tab, onTab: (Tab) -> Unit) {
     }
 }
 
-/** Selected: accent icon and label, label in 600 and a 2 dp bar on top (not colour alone). */
+/**
+ * Selected: accent icon and label, label in 600 and a 2 dp bar on top (not colour alone).
+ * [badge] > 0: a small count on the icon (downloads queued or running).
+ */
 @Composable
-private fun NavItem(label: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun NavItem(label: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, badge: Int = 0) {
     Box(
         modifier
             .fillMaxHeight()
             .clickable(role = Role.Tab, onClick = onClick)
-            .semantics { this.selected = selected },
+            .semantics {
+                this.selected = selected
+                if (badge > 0) stateDescription = "$badge active"
+            },
         contentAlignment = Alignment.Center,
     ) {
         if (selected) {
@@ -109,7 +118,24 @@ private fun NavItem(label: String, icon: ImageVector, selected: Boolean, onClick
             )
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Icon(icon, contentDescription = null, tint = if (selected) WeColors.accent else WeColors.text2, modifier = Modifier.size(22.dp))
+            Box {
+                Icon(icon, contentDescription = null, tint = if (selected) WeColors.accent else WeColors.text2, modifier = Modifier.size(22.dp))
+                if (badge > 0) {
+                    Text(
+                        if (badge > 99) "99+" else badge.toString(),
+                        style = WeType.captionNum.copy(fontWeight = WeType.strong.fontWeight, fontSize = 11.sp, lineHeight = 14.sp),
+                        color = WeColors.accentInk,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 10.dp, y = (-4).dp)
+                            .background(WeColors.accent, WeShapes.mark)
+                            .defaultMinSize(minWidth = 16.dp)
+                            .padding(horizontal = 3.dp),
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
             Text(
                 label,
                 style = if (selected) WeType.caption.copy(fontWeight = WeType.strong.fontWeight) else WeType.caption,
@@ -157,22 +183,3 @@ fun BarIcon(icon: ImageVector, description: String, onClick: () -> Unit) {
     ) { Icon(icon, contentDescription = null, tint = WeColors.text, modifier = Modifier.size(22.dp)) }
 }
 
-/** Downloads tab until stage 5; the gear opens Settings. */
-@Composable
-fun DownloadsPlaceholder(onSettings: () -> Unit) {
-    Column(Modifier.fillMaxSize()) {
-        TopBar("Downloads", action = { BarIcon(WeIcons.settings, "Settings", onSettings) })
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            PlaceholderText(
-                "The download queue arrives in a later version. Until then, open a wallpaper and tap Download " +
-                    "(one at a time, signed in), or download by ID under Settings, in the Developer section.",
-            )
-            WeButton("Open Settings", onClick = onSettings, kind = WeButtonKind.FILLED, modifier = Modifier.padding(horizontal = WeSpacing.section))
-        }
-    }
-}
-
-@Composable
-private fun PlaceholderText(text: String) {
-    Text(text, style = WeType.body, color = WeColors.text2, modifier = Modifier.padding(WeSpacing.section))
-}

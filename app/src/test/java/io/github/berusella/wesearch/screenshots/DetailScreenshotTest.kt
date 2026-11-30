@@ -101,7 +101,7 @@ class DetailScreenshotTest {
     private fun Detail(
         ui: DetailUi,
         favorite: Boolean = false,
-        download: DlButton = DlButton.Ready(),
+        download: DlButton = DlButton.Ready,
         scroll: ScrollState = remember { ScrollState(0) },
         expanded: Boolean = false,
         confirm: Boolean = false,
@@ -212,18 +212,39 @@ class DetailScreenshotTest {
 
     /** Every state of the download box, one under the other. */
     @Test
-    @Config(qualifiers = W360_TALL)
+    @Config(qualifiers = W411)
+    fun sceneQueued411() {
+        setScreen { Detail(ready(DetailFixtures.scene, "Example Studio"), download = DlButton.Queued(2, paused = false)) }
+        save("55_detail_scene_queued_411")
+    }
+
+    @Test
+    @Config(qualifiers = W360)
+    fun videoDone360() {
+        setScreen {
+            Detail(
+                ready(DetailFixtures.video4k),
+                download = DlButton.Done("$path/Night city drive 4K.mp4", 247_733_830, 14),
+                gifPages = null,
+            )
+        }
+        save("63_detail_video_done_360")
+    }
+
+    @Test
+    @Config(qualifiers = W360_STATES)
     fun downloadStates360() {
         val states = listOf(
-            "Ready" to DlButton.Ready(),
+            "Ready" to DlButton.Ready,
             "Needs sign-in" to DlButton.NeedsSignIn,
             "Needs All files access" to DlButton.NeedsStorage,
+            "Queued, third in line" to DlButton.Queued(3, paused = false),
+            "Queued, queue paused" to DlButton.Queued(1, paused = true),
             "Starting" to DlButton.Running("Connecting to Steam", null, false),
-            "Running" to DlButton.Running("Downloading", 45, false),
             "Cancelling" to DlButton.Running("Downloading", 80, true),
-            "Done" to DlButton.Done(path, 247_733_830, 14),
-            "Failed" to DlButton.Failed("Steam reports item 3900000001 as AccessDenied", cancelled = false),
-            "Cancelled" to DlButton.Failed("Cancelled", cancelled = true),
+            "Incomplete folder on the phone" to DlButton.Incomplete,
+            "Failed" to DlButton.Failed("No progress for 2 minutes (Steam stopped sending). Retry resumes where it left off.", cancelled = false),
+            "Needs sign-in (job)" to DlButton.Failed("Steam rejected the saved login (Expired). Sign in again.", cancelled = false, needsSignIn = true),
         )
         setScreen {
             Column(Modifier.fillMaxWidth().padding(horizontal = WeSpacing.section), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -284,6 +305,6 @@ class DetailScreenshotTest {
         private const val SHOT = "shot"
         const val W360 = "w360dp-h740dp-xxhdpi"
         const val W411 = "w411dp-h822dp-xxhdpi"
-        const val W360_TALL = "w360dp-h1300dp-xxhdpi"
+        const val W360_STATES = "w360dp-h1500dp-xxhdpi"
     }
 }

@@ -30,9 +30,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,8 +48,6 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import io.github.berusella.wesearch.download.DownloadState
-import io.github.berusella.wesearch.download.WorkshopPaths
 import io.github.berusella.wesearch.steam.CodeKind
 import io.github.berusella.wesearch.steam.ConnState
 import io.github.berusella.wesearch.steam.SessionState
@@ -68,23 +64,19 @@ class ScreenActions(
     val signOut: () -> Unit,
     val openSteamApp: () -> Unit,
     val openStorageSettings: () -> Unit,
-    val startDownload: (Long) -> Unit,
-    val cancelDownload: () -> Unit,
-    val deleteFolder: (Long) -> Unit,
     val copyLog: () -> Unit,
     val clearLog: () -> Unit,
 )
 
 /**
- * Settings: Account (the prototype's proven sign-in flow, moved here unchanged), Storage,
- * Developer (download one item by ID, until the download queue in stage 5) and the log.
+ * Settings: Account (the prototype's proven sign-in flow), Downloads (the folder and All files
+ * access; downloads run one at a time) and the log.
  */
 @Composable
 fun SettingsScreen(
     version: String,
     conn: ConnState,
     session: SessionState,
-    download: DownloadState,
     logLines: List<String>,
     lastError: String?,
     signingIn: Boolean,
@@ -98,7 +90,6 @@ fun SettingsScreen(
     var username by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var preferCode by rememberSaveable { mutableStateOf(false) }
-    var itemText by rememberSaveable { mutableStateOf(WorkshopPaths.DEFAULT_ITEM_ID) }
     LaunchedEffect(session is SessionState.SignedIn) {
         if (session is SessionState.SignedIn) password = ""
     }
@@ -131,8 +122,14 @@ fun SettingsScreen(
         }
         Hairline()
 
-        Section("Storage") {
+        Section("Downloads") {
+            Text("Folder", style = MaterialTheme.typography.bodySmall, color = We.text2)
             Text(workshopRoot, style = We.mono)
+            Text(
+                "Downloads run one at a time. The queue keeps going in the background and after the app is closed; " +
+                    "it resumes when you open the app again.",
+                style = MaterialTheme.typography.bodySmall, color = We.text2,
+            )
             if (storageGranted) {
                 Text("All files access: allowed", style = MaterialTheme.typography.bodySmall, color = We.ok)
             } else {
@@ -144,19 +141,6 @@ fun SettingsScreen(
                 )
                 PrimaryButton("Allow all files access", onClick = actions.openStorageSettings)
             }
-        }
-        Hairline()
-
-        Section("Developer: download by ID") {
-            DownloadSection(
-                download = download,
-                itemText = itemText,
-                onItemText = { itemText = it.filter { c -> c.isDigit() }.take(20) },
-                signedIn = session is SessionState.SignedIn,
-                storageGranted = storageGranted,
-                workshopRoot = workshopRoot,
-                actions = actions,
-            )
         }
         Hairline()
 
@@ -291,73 +275,6 @@ private fun SteamSection(
                 TextButton(onClick = actions.signOut) { Text("Sign out", color = We.exc) }
             }
         }
-    }
-}
-
-@Composable
-private fun DownloadSection(
-    download: DownloadState,
-    itemText: String,
-    onItemText: (String) -> Unit,
-    signedIn: Boolean,
-    storageGranted: Boolean,
-    workshopRoot: String,
-    actions: ScreenActions,
-) {
-    val running = download is DownloadState.Running
-    val itemId = WorkshopPaths.parseItemId(itemText)
-    OutlinedTextField(
-        value = itemText, onValueChange = onItemText,
-        label = { Text("Workshop item ID (Wallpaper Engine)") }, singleLine = true, enabled = !running,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        modifier = Modifier.fillMaxWidth(),
-    )
-    Text("$workshopRoot/${itemId ?: "<id>"}", style = We.mono)
-
-    when (download) {
-        is DownloadState.Running -> {
-            val pct = download.fraction?.let { " · ${(it * 100).toInt()}%" } ?: ""
-            Text("Item ${download.itemId}: ${download.stage}$pct", style = MaterialTheme.typography.bodyMedium)
-            val f = download.fraction
-            if (f != null) {
-                LinearProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth().height(3.dp))
-            } else {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(3.dp))
-            }
-            OutlinedButton(onClick = actions.cancelDownload, enabled = !download.cancelling, shape = We.radius) {
-                Text(if (download.cancelling) "Cancelling" else "Cancel")
-            }
-        }
-
-        else -> {
-            val why = when {
-                itemId == null -> "Enter a numeric item ID."
-                !signedIn -> "Sign in to Steam first."
-                !storageGranted -> "Allow all files access first."
-                else -> null
-            }
-            PrimaryButton("Download", enabled = why == null, onClick = { itemId?.let(actions.startDownload) })
-            why?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = We.text2) }
-        }
-    }
-
-    when (download) {
-        is DownloadState.Done -> {
-            Text(
-                "Done: ${WorkshopPaths.describeSize(download.bytes)}, ${download.files} files",
-                style = MaterialTheme.typography.bodyMedium, color = We.ok,
-            )
-            Text(download.dir, style = We.mono)
-            TextButton(onClick = { actions.deleteFolder(download.itemId) }) { Text("Delete this folder", color = We.exc) }
-        }
-
-        is DownloadState.Failed -> {
-            Text("Failed: ${download.reason}", style = MaterialTheme.typography.bodyMedium, color = We.exc)
-            Text(download.dir, style = We.mono)
-            TextButton(onClick = { actions.deleteFolder(download.itemId) }) { Text("Delete this folder", color = We.exc) }
-        }
-
-        else -> Unit
     }
 }
 

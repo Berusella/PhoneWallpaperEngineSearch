@@ -39,7 +39,20 @@ import io.github.berusella.wesearch.ui.filters.FilterSheetActions
 import io.github.berusella.wesearch.ui.filters.FilterSheetHost
 import io.github.berusella.wesearch.ui.filters.FilterSheetUiState
 import io.github.berusella.wesearch.download.DlButton
+import io.github.berusella.wesearch.download.Library
+import io.github.berusella.wesearch.download.QueueButtons
 import io.github.berusella.wesearch.download.StartResult
+import io.github.berusella.wesearch.logic.DownloadJobs
+import io.github.berusella.wesearch.logic.JobSnapshot
+import io.github.berusella.wesearch.ui.downloads.DownloadsActions
+import io.github.berusella.wesearch.ui.downloads.DownloadsScreen
+import io.github.berusella.wesearch.ui.downloads.DownloadsSection
+import io.github.berusella.wesearch.ui.downloads.DownloadsText
+import io.github.berusella.wesearch.ui.downloads.DownloadsUi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.rememberCoroutineScope
 import io.github.berusella.wesearch.logic.ActiveChips
 import io.github.berusella.wesearch.logic.DetailText
 import io.github.berusella.wesearch.logic.FavSnapshot
@@ -92,11 +105,16 @@ fun AppRoot(
     platform: PlatformActions,
 ) {
     var tab by rememberSaveable { mutableStateOf(Tab.BROWSE) }
+    var dlSection by rememberSaveable { mutableStateOf(DownloadsSection.QUEUE) }
+    val downloaded by graph.library.downloadedIds.collectAsStateWithLifecycle()
+    val jobs by graph.queue.jobs.collectAsStateWithLifecycle()
+    val activeJobs = remember(jobs) { DownloadJobs.activeCount(jobs) }
     val stack = remember { mutableStateListOf<Screen>() }
     val gridState = rememberLazyGridState()
     val favGrid = rememberLazyGridState()
     val holder = rememberSaveableStateHolder()
     val toast = remember { ToastState() }
+    val deleteScope = rememberCoroutineScope()
     val favs by graph.favorites.list.collectAsStateWithLifecycle()
     val favIds = remember(favs) { favs.mapTo(HashSet()) { it.itemId } }
 
@@ -112,10 +130,11 @@ fun AppRoot(
         stack.removeAt(i)
     }
 
-    fun openItem(id: Long, base: WorkshopItem?) {
+    fun openItem(id: Long, base: WorkshopItem?, fallback: WorkshopItem? = null) {
         val b = base
             ?: browse.results.value.items.firstOrNull { it.id == id }
             ?: graph.favorites.get(id)?.let { Favorites.toItem(it) }
+            ?: fallback
         stack.add(Screen.Detail(id, b))
     }
 
@@ -150,13 +169,22 @@ fun AppRoot(
         toast.show("Browse filtered by \u201C$label\u201D", "Undo") { browse.restoreFilter(before) }
     }
 
-    fun download(item: WorkshopItem) {
-        when (graph.downloadButtons.start(item)) {
-            StartResult.STARTED -> Unit
+    fun showStart(r: StartResult) {
+        when (r) {
             StartResult.NEEDS_SIGN_IN -> openSignIn()
             StartResult.NEEDS_STORAGE -> platform.openStorageSettings()
-            StartResult.BUSY -> toast.show("Another download is running. For now the app downloads one item at a time.")
+            else -> QueueButtons.toast(r)?.let { msg ->
+                if (r == StartResult.QUEUED_PAUSED) toast.show(msg, "Sign in") { openSignIn() } else toast.show(msg)
+            }
         }
+    }
+
+    fun download(item: WorkshopItem) = showStart(graph.downloadButtons.start(item))
+
+    fun showDownloads(section: DownloadsSection) {
+        while (stack.isNotEmpty()) pop()
+        dlSection = section
+        tab = Tab.DOWNLOADS
     }
 
     BackHandler(enabled = stack.isNotEmpty() || tab != Tab.BROWSE) {
@@ -187,22 +215,23 @@ fun AppRoot(
                         },
                         onSignIn = { openSignIn() },
                         onAllowStorage = platform.openStorageSettings,
+                        onShowDownloads = { showDownloads(DownloadsSection.DOWNLOADED) },
                     )
                 }
             }
             Screen.Settings -> holder.SaveableStateProvider("settings") {
                 SettingsRoute(graph, settingsActions, storageGranted, onBack = { pop() })
             }
-            null -> AppShell(tab, onTab = { tab = it }) {
+            null -> AppShell(tab, onTab = { tab = it }, downloadsBadge = activeJobs) {
                 holder.SaveableStateProvider(tab.name) {
                     when (tab) {
                         Tab.BROWSE -> BrowseRoute(
-                            browse, gridState, favIds,
+                            browse, gridState, favIds, downloaded,
                             onOpen = { openItem(it.id, it) },
                             onFavorite = { toggleFavorite(it) },
                         )
                         Tab.FAVORITES -> FavoritesRoute(
-                            graph, browse, favs, favGrid,
+                            graph, browse, favs, favGrid, downloaded,
                             FavoritesActions(
                                 onOpen = { openItem(it.id, it) },
                                 onRemove = { removeFavorite(it.id) },
@@ -211,7 +240,36 @@ fun AppRoot(
                                 onImport = platform.importFavorites,
                             ),
                         )
-                        Tab.DOWNLOADS -> DownloadsPlaceholder(onSettings = { stack.add(Screen.Settings) })
+                        Tab.DOWNLOADS -> DownloadsRoute(
+                            graph, storageGranted, dlSection, onSection = { dlSection = it },
+                            DownloadsActions(
+                                onSettings = { stack.add(Screen.Settings) },
+                                onSignIn = { stack.add(Screen.Settings) },
+                                onAllowStorage = platform.openStorageSettings,
+                                onAdd = { id -> showStart(graph.downloadButtons.enqueue(JobSnapshot(id))) },
+                                onCancel = { graph.queue.cancel(it) },
+                                onRetry = { id ->
+                                    when (graph.queue.retry(id)) {
+                                        is DownloadJobs.RetryResult.NeedsSignIn -> openSignIn()
+                                        else -> Unit
+                                    }
+                                },
+                                onRemove = { graph.queue.remove(it) },
+                                onClearFinished = { graph.queue.clearFinished() },
+                                onOpenJob = { j -> openItem(j.id, null, DownloadsText.itemOf(j)) },
+                                onOpenEntry = { e -> openItem(e.id, null, DownloadsText.itemOf(e)) },
+                                onResume = { e ->
+                                    val j = graph.queue.jobs.value.firstOrNull { it.id == e.id }
+                                    showStart(graph.downloadButtons.enqueue(DownloadsText.snapshotOf(e, j)))
+                                },
+                                onDelete = { e -> deleteScope.launch { deleteFolder(graph, e, toast) } },
+                                onCopyPath = { path ->
+                                    platform.copyText("Workshop path", path)
+                                    toast.show("Path copied")
+                                },
+                                onRescan = { graph.library.rescanSoon() },
+                            ),
+                        )
                     }
                 }
             }
@@ -241,7 +299,7 @@ private fun DetailRoute(screen: Screen.Detail, graph: AppGraph, favorite: Boolea
     var attempt by remember(screen) { mutableIntStateOf(0) }
     LaunchedEffect(loader, attempt) { loader.load() }
     val ui by loader.state.collectAsStateWithLifecycle()
-    val button by remember(screen.id) { graph.downloadButtons.button(screen.id) }.collectAsStateWithLifecycle(DlButton.Ready())
+    val button by remember(screen.id) { graph.downloadButtons.button(screen.id) }.collectAsStateWithLifecycle(DlButton.Ready)
     val a = remember(screen, actions) { actions { attempt++ } }
     DetailScreen(ui, favorite, button, a)
 }
@@ -252,12 +310,45 @@ private fun FavoritesRoute(
     browse: BrowseViewModel,
     favs: List<FavSnapshot>,
     gridState: LazyGridState,
+    downloaded: Set<Long>,
     actions: FavoritesActions,
 ) {
     val settings by browse.settings.collectAsStateWithLifecycle()
     val message by graph.favorites.message.collectAsStateWithLifecycle()
     val items = remember(favs) { favs.map { Favorites.toItem(it) } }
-    FavoritesScreen(items, settings.browseLayout, message, actions, gridState)
+    FavoritesScreen(items, settings.browseLayout, message, actions, gridState, isDownloaded = { it in downloaded })
+}
+
+@Composable
+private fun DownloadsRoute(
+    graph: AppGraph,
+    storageGranted: Boolean,
+    section: DownloadsSection,
+    onSection: (DownloadsSection) -> Unit,
+    actions: DownloadsActions,
+) {
+    val q by graph.queue.state.collectAsStateWithLifecycle()
+    val lib by graph.library.state.collectAsStateWithLifecycle()
+    val root by graph.downloadRoot.collectAsStateWithLifecycle()
+    // Each visit reads the folder again (other apps and the web tool change it too).
+    LaunchedEffect(Unit) { graph.library.rescanSoon() }
+    DownloadsScreen(
+        DownloadsUi(jobs = q.jobs, paused = q.paused, library = lib, storageGranted = storageGranted, folder = root.path),
+        section, onSection, actions,
+    )
+}
+
+private suspend fun deleteFolder(graph: AppGraph, e: io.github.berusella.wesearch.download.LibraryEntry, toast: ToastState) {
+    val state = graph.queue.jobs.value.firstOrNull { it.id == e.id }?.state
+    val r = withContext(Dispatchers.IO) { graph.library.delete(e.id, state) }
+    when (r) {
+        is Library.DeleteResult.Deleted, Library.DeleteResult.Missing -> {
+            graph.queue.forget(e.id)
+            toast.show("Deleted")
+        }
+        is Library.DeleteResult.Refused -> toast.show("Not deleted: ${r.reason}.")
+        is Library.DeleteResult.Failed -> toast.show(r.reason)
+    }
 }
 
 /** Where a tile was on screen before a layout switch: its index and its top in pixels from the top of the grid. */
@@ -268,6 +359,7 @@ private fun BrowseRoute(
     vm: BrowseViewModel,
     gridState: LazyGridState,
     favorites: Set<Long>,
+    downloaded: Set<Long>,
     onOpen: (WorkshopItem) -> Unit,
     onFavorite: (WorkshopItem) -> Unit,
 ) {
@@ -357,7 +449,7 @@ private fun BrowseRoute(
             bar.reset()
         }
     }
-    BrowseScreen(filter, search, results, link, actions, gridState, layout = layout, bar = bar, favorites = favorites)
+    BrowseScreen(filter, search, results, link, actions, gridState, layout = layout, bar = bar, isDownloaded = { it in downloaded }, favorites = favorites)
     val sheetUi = remember { FilterSheetUiState() }
     // Each opening starts with an empty "Find a tag"; expanded groups stay as they were.
     LaunchedEffect(draft == null) { if (draft == null) sheetUi.query = "" }
@@ -368,7 +460,6 @@ private fun BrowseRoute(
 private fun SettingsRoute(graph: AppGraph, actions: ScreenActions, storageGranted: Boolean, onBack: () -> Unit) {
     val conn by graph.connection.state.collectAsStateWithLifecycle()
     val session by graph.connection.account.collectAsStateWithLifecycle()
-    val download by graph.download.state.collectAsStateWithLifecycle()
     val lines by AppLog.lines.collectAsStateWithLifecycle()
     val lastError by graph.connection.lastError.collectAsStateWithLifecycle()
     val signingIn by graph.connection.signingIn.collectAsStateWithLifecycle()
@@ -377,7 +468,6 @@ private fun SettingsRoute(graph: AppGraph, actions: ScreenActions, storageGrante
         version = io.github.berusella.wesearch.BuildConfig.VERSION_NAME,
         conn = conn,
         session = session,
-        download = download,
         logLines = lines,
         lastError = lastError,
         signingIn = signingIn,

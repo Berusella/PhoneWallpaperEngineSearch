@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -35,7 +36,7 @@ import io.github.berusella.wesearch.ui.theme.WeShapes
 import io.github.berusella.wesearch.ui.theme.WeSpacing
 import io.github.berusella.wesearch.ui.theme.WeType
 
-/** What a download row shows; the queue (Stage 5) will fill it from its job records. */
+/** What a download row shows: a queue job or a Downloaded entry. */
 data class DownloadRowModel(
     val title: String,
     /** "Downloading", "Queued", "Complete", "Failed", ... */
@@ -61,6 +62,8 @@ fun DownloadRow(
     model: DownloadRowModel,
     modifier: Modifier = Modifier,
     image: @Composable BoxScope.() -> Unit = { ThumbPlaceholder(Modifier.matchParentSize()) },
+    /** Notes, the path with Copy, the log: between the state lines and the actions. */
+    extra: @Composable ColumnScope.() -> Unit = {},
     actions: @Composable () -> Unit = {},
 ) {
     val (color, icon) = when (model.stateKind) {
@@ -93,6 +96,7 @@ fun DownloadRow(
                 model.progress?.let { ProgressBar(it) }
                 model.error?.let { Text(it, style = WeType.body, color = WeColors.warn) }
                 model.path?.let { Text(it, style = WeType.mono, color = WeColors.text2) }
+                extra()
                 Box(Modifier.offset(x = (-8).dp)) { actions() }
             }
         }
@@ -101,7 +105,7 @@ fun DownloadRow(
 }
 
 @Composable
-private fun StateWord(word: String, color: Color, icon: ImageVector?) {
+fun StateWord(word: String, color: Color, icon: ImageVector?) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (icon != null) Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(14.dp))
         Text(word, style = WeType.captionNum.copy(fontWeight = WeType.strong.fontWeight), color = color, maxLines = 1, softWrap = false)

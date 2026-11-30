@@ -90,6 +90,7 @@ class DetailActions(
     val onCopyPath: (String) -> Unit = {},
     val onSignIn: () -> Unit = {},
     val onAllowStorage: () -> Unit = {},
+    val onShowDownloads: () -> Unit = {},
 )
 
 const val DETAIL_SCROLL_TAG = "detail-scroll"
@@ -201,6 +202,7 @@ private fun Body(
                         onCopyPath = actions.onCopyPath,
                         onSignIn = actions.onSignIn,
                         onAllowStorage = actions.onAllowStorage,
+                        onShowDownloads = actions.onShowDownloads,
                     ),
                     pad.padding(top = WeSpacing.row),
                 )

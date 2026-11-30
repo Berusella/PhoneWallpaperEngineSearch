@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
@@ -39,12 +40,15 @@ class DownloadBoxActions(
     val onCopyPath: (String) -> Unit = {},
     val onSignIn: () -> Unit = {},
     val onAllowStorage: () -> Unit = {},
+    /** Done: the Downloads tab, Downloaded section. */
+    val onShowDownloads: () -> Unit = {},
 )
 
 /**
- * The detail screen's download box (DESIGN.md "Download box"): the button alone while idle; a
- * line with the percentage, Cancel and a thin bar while it runs; the folder with Copy path
- * once done, then the import hint and the sound fact (said here once, not on every item).
+ * The detail screen's download box (DESIGN.md "Download box"): the button alone while idle; the
+ * place in the queue with Cancel while it waits; a line with the percentage, Cancel and a thin
+ * bar while it runs; the path with Copy once on the phone (kept across restarts: it comes from
+ * the folder), then the import hint and the sound fact (said here once, not on every item).
  */
 @Composable
 fun DownloadBox(state: DlButton, actions: DownloadBoxActions, modifier: Modifier = Modifier) {
@@ -56,7 +60,33 @@ fun DownloadBox(state: DlButton, actions: DownloadBoxActions, modifier: Modifier
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         when (state) {
-            is DlButton.Ready -> WeButton("Download", onClick = actions.onDownload, kind = WeButtonKind.PRIMARY, modifier = Modifier.fillMaxWidth())
+            DlButton.Ready -> WeButton("Download", onClick = actions.onDownload, kind = WeButtonKind.PRIMARY, modifier = Modifier.fillMaxWidth())
+            is DlButton.Queued -> {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(
+                            if (state.paused) WeIcons.warning else WeIcons.download, contentDescription = null,
+                            tint = if (state.paused) WeColors.warn else WeColors.accent, modifier = Modifier.size(18.dp),
+                        )
+                        Text(DlButtons.queuedLabel(state), style = WeType.strong, color = WeColors.text)
+                    }
+                    WeButton("Cancel", onClick = actions.onCancel, kind = WeButtonKind.TEXT)
+                }
+                if (state.paused) {
+                    Hint("Downloads are paused until you sign in to Steam; the queue then continues by itself.")
+                    WeButton("Sign in", onClick = actions.onSignIn, kind = WeButtonKind.FILLED, modifier = Modifier.fillMaxWidth())
+                } else {
+                    Hint("Downloads run one at a time; this one starts when it's its turn, also in the background.")
+                }
+            }
+            DlButton.Incomplete -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(WeIcons.warning, contentDescription = null, tint = WeColors.warn, modifier = Modifier.size(18.dp))
+                    Text("An unfinished download is on the phone", style = WeType.strong, color = WeColors.warn)
+                }
+                WeButton("Resume download", onClick = actions.onDownload, kind = WeButtonKind.PRIMARY, modifier = Modifier.fillMaxWidth())
+                Hint("Only what is missing is fetched; files already there are checked.")
+            }
             DlButton.NeedsSignIn -> {
                 WeButton("Sign in to download", onClick = actions.onSignIn, kind = WeButtonKind.FILLED, modifier = Modifier.fillMaxWidth())
                 Hint("Downloads need a Steam account; browsing doesn't. The button opens Settings, where you sign in under Account.")
@@ -81,23 +111,31 @@ fun DownloadBox(state: DlButton, actions: DownloadBoxActions, modifier: Modifier
                     Text("Downloaded", style = WeType.strong, color = WeColors.ok)
                 }
                 Text(state.path, style = WeType.mono, color = WeColors.text2)
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                state.note?.let { Text(it, style = WeType.caption, color = WeColors.warn) }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.offset(x = (-8).dp)) {
                     WeButton("Copy path", onClick = { actions.onCopyPath(state.path) }, kind = WeButtonKind.TEXT)
+                    WeButton("Show in Downloads", onClick = actions.onShowDownloads, kind = WeButtonKind.TEXT)
                 }
-                Hint("Import this folder in the Wallpaper Engine app. ${DetailText.SILENT_NOTE}")
+                Hint("Import this in the Wallpaper Engine app. ${DetailText.SILENT_NOTE}")
             }
             is DlButton.Failed -> {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(WeIcons.warning, contentDescription = null, tint = WeColors.warn, modifier = Modifier.size(18.dp))
-                    Text(if (state.cancelled) "Download cancelled" else "Download failed", style = WeType.strong, color = WeColors.warn)
+                    Text(
+                        when {
+                            state.needsSignIn -> "Download waits for a sign-in"
+                            state.cancelled -> "Download cancelled"
+                            else -> "Download failed"
+                        },
+                        style = WeType.strong, color = WeColors.warn,
+                    )
                 }
-                if (!state.cancelled) Text(state.reason.replaceFirstChar { it.uppercase() }, style = WeType.body, color = WeColors.text2)
-                WeButton(
-                    if (state.cancelled) "Download" else "Retry",
-                    onClick = actions.onDownload,
-                    kind = WeButtonKind.PRIMARY,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Text(state.reason.replaceFirstChar { it.uppercase() }, style = WeType.body, color = WeColors.text2)
+                if (state.needsSignIn) {
+                    WeButton("Sign in", onClick = actions.onSignIn, kind = WeButtonKind.PRIMARY, modifier = Modifier.fillMaxWidth())
+                } else {
+                    WeButton("Retry", onClick = actions.onDownload, kind = WeButtonKind.PRIMARY, modifier = Modifier.fillMaxWidth())
+                }
             }
         }
     }

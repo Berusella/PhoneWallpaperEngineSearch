@@ -17,7 +17,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
-import io.github.berusella.wesearch.download.DownloadState
 import io.github.berusella.wesearch.logic.BrowseLayout
 import io.github.berusella.wesearch.logic.FilterState
 import io.github.berusella.wesearch.logic.Filters
@@ -28,7 +27,6 @@ import io.github.berusella.wesearch.steam.ConnState
 import io.github.berusella.wesearch.steam.LinkState
 import io.github.berusella.wesearch.steam.SessionState
 import io.github.berusella.wesearch.ui.AppShell
-import io.github.berusella.wesearch.ui.DownloadsPlaceholder
 import io.github.berusella.wesearch.ui.Tab
 import io.github.berusella.wesearch.ui.browse.BrowseActions
 import io.github.berusella.wesearch.ui.browse.BrowseScreen
@@ -236,16 +234,9 @@ class ScreenScreenshotTest {
 
     // ---- shell, detail, settings -------------------------------------------------------
 
-    @Test
-    @Config(qualifiers = W360)
-    fun downloadsTab360() = capture("20_shell_downloads_360") {
-        AppShell(Tab.DOWNLOADS, onTab = {}) { DownloadsPlaceholder(onSettings = {}) }
-    }
-
     private val noActions = ScreenActions(
         signIn = { _, _, _ -> }, submitCode = {}, cancelSignIn = {}, useCodeInstead = {}, retrySavedLogin = {},
-        signOut = {}, openSteamApp = {}, openStorageSettings = {}, startDownload = {}, cancelDownload = {},
-        deleteFolder = {}, copyLog = {}, clearLog = {},
+        signOut = {}, openSteamApp = {}, openStorageSettings = {}, copyLog = {}, clearLog = {},
     )
 
     private val logLines = listOf(
@@ -260,7 +251,7 @@ class ScreenScreenshotTest {
     @Config(qualifiers = W411)
     fun settingsSignedOut411() = capture("22_settings_signed_out_411") {
         SettingsScreen(
-            version = "0.4.1", conn = ConnState.Anonymous, session = SessionState.SignedOut(), download = DownloadState.Idle,
+            version = "0.4.1", conn = ConnState.Anonymous, session = SessionState.SignedOut(),
             logLines = logLines, lastError = null, signingIn = false, storageGranted = false,
             workshopRoot = "/storage/emulated/0/Download/WE-Workshop", actions = noActions, onBack = {},
         )
@@ -271,7 +262,6 @@ class ScreenScreenshotTest {
     fun settingsSignedIn360() = capture("23_settings_signed_in_360") {
         SettingsScreen(
             version = "0.4.1", conn = ConnState.SignedIn(12), session = SessionState.SignedIn(12),
-            download = DownloadState.Done(2717470446, "/storage/emulated/0/Download/WE-Workshop/2717470446", 14, 10_534_712),
             logLines = logLines + "12:01:10.020 Persona name self-test: OK 10/10", lastError = null, signingIn = false,
             storageGranted = true, workshopRoot = "/storage/emulated/0/Download/WE-Workshop", actions = noActions, onBack = {},
         )
