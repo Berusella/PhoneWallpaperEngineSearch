@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.util.Log
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -117,7 +118,8 @@ class DownloadsSmokeTest {
             ui.executeShellCommand("screencap -p /data/local/tmp/emu-downloads-library.png").close()
             Thread.sleep(1_500)
 
-            // Delete with the confirmation.
+            // Delete with the confirmation (after the "Download queued" toast is gone: it sits over the list's bottom).
+            compose.waitUntil(timeoutMillis = 15_000) { compose.onAllNodesWithText("Download queued").fetchSemanticsNodes().isEmpty() }
             compose.onNodeWithTag(dlDeleteTag(fakeId)).performScrollTo().performClick()
             compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithTag("dl-delete-confirm").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Delete").performClick()
