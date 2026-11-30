@@ -70,6 +70,8 @@ android {
             matchingFallbacks += listOf("release")
             // What the instrumented tests call besides the app (see the file).
             proguardFiles("proguard-qa.pro")
+            // R8 also runs on the test APK of a minified build.
+            testProguardFiles("proguard-test.pro")
         }
     }
     testBuildType = "qa"
