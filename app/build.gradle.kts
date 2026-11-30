@@ -12,8 +12,9 @@ plugins {
 val keystoreFile: String? = System.getenv("ANDROID_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
 // Every CI run gets a higher versionCode (the workflow run number), so each APK installs as an
 // update of the last. Runs on other branches use up numbers too, so versionName shows the same
-// number instead of counting builds: 0.8.<run> is the APK from run <run> (0.4: Browse, 0.5: filters,
-// 0.6: detail screen and favorites, 0.7: download queue and library, 0.8: settings, offline, R8).
+// number instead of counting builds: 0.9.<run> is the APK from run <run> (0.4: Browse, 0.5: filters,
+// 0.6: detail screen and favorites, 0.7: download queue and library, 0.8: settings, offline, R8,
+// 0.9: Scene to .mpkg converter).
 val ciVersionCode: Int = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
 
 android {
@@ -27,7 +28,7 @@ android {
         minSdk = 30
         targetSdk = 36
         versionCode = ciVersionCode
-        versionName = "0.8.$ciVersionCode"
+        versionName = "0.9.$ciVersionCode"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

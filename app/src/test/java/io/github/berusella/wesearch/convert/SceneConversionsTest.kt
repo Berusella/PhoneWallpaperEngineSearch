@@ -93,12 +93,12 @@ class SceneConversionsTest {
         return dir
     }
 
-    private fun manager(decoder: ImageDecoder = FakeDecoder(), log: MutableList<String> = mutableListOf()): SceneConversions {
+    private fun manager(dec: ImageDecoder = FakeDecoder(), log: MutableList<String> = mutableListOf()): SceneConversions {
         val env = object : ConvertEnv {
             override fun outDir() = out
             override fun itemDir(id: Long) = File(root, id.toString()).takeIf { it.isDirectory }
             override fun workDir() = File(cache, "mpkg-work")
-            override val decoder = decoder
+            override val decoder = dec
             override fun screenLongEdge() = 2280
         }
         val store = JsonStore(File(tmp.root, "converted.json"), ConvertFile.serializer())

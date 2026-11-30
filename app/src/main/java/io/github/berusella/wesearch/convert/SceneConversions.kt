@@ -121,6 +121,8 @@ class SceneConversions(
     /** True while a conversion runs (wake lock). */
     private val onRunningChanged: (Boolean) -> Unit = {},
 ) {
+    private val appLog: (String) -> Unit get() = log
+
     private val _state = MutableStateFlow(ConversionsState())
     val state: StateFlow<ConversionsState> = _state.asStateFlow()
 
@@ -141,6 +143,11 @@ class SceneConversions(
                     onRunningChanged(true)
                     try {
                         run(next)
+                    } catch (t: Throwable) {
+                        // Never let one conversion end the worker (a StackOverflowError, an
+                        // unexpected Error): it is recorded as failed and the next one runs.
+                        if (t is CancellationException) throw t
+                        fail(next.id, "Conversion failed (${t.javaClass.simpleName}).")
                     } finally {
                         _state.update { it.copy(running = null) }
                         onRunningChanged(false)
@@ -274,7 +281,8 @@ class SceneConversions(
                     override fun isCancelled() = cancelled(id)
 
                     override fun log(line: String) {
-                        if (!line.startsWith("copy")) log("Converter: $id $line")
+                        // (the class's log, not this listener's own: no recursion)
+                        if (!line.startsWith("copy")) appLog("Converter: $id $line")
                     }
                 },
                 plan,
