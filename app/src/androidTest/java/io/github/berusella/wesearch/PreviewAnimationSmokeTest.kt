@@ -49,11 +49,14 @@ class PreviewAnimationSmokeTest {
             say("gif: NO NETWORK PATH TO STEAM; skipping")
             assumeTrue(false)
         }
+        // Only log lines from here on count (other tests in this process opened other items).
+        val from = AppLog.lines.value.size
+        fun newLines() = AppLog.lines.value.drop(from)
         compose.runOnUiThread { graph.openItemRequest.value = GIF_ITEM }
         compose.waitUntil(timeoutMillis = 45_000) { compose.onAllNodesWithTag(DETAIL_TITLE_TAG).fetchSemanticsNodes().isNotEmpty() }
         // The preview arrives through Steam's resizer; the app reads the cached file and logs what it is.
-        compose.waitUntil(timeoutMillis = 60_000) { AppLog.lines.value.any { it.contains("Preview 1: ") } }
-        val kindLine = AppLog.lines.value.last { it.contains("Preview 1: ") }
+        compose.waitUntil(timeoutMillis = 60_000) { newLines().any { it.contains("Preview 1: ") } }
+        val kindLine = newLines().last { it.contains("Preview 1: ") }
         say("gif: $kindLine")
         if (!kindLine.contains("gif animated")) throw AssertionError("the preview was not recognised as animated: $kindLine")
 
@@ -72,8 +75,8 @@ class PreviewAnimationSmokeTest {
         // Tap the middle of the picture.
         ui.executeShellCommand("input tap ${rect.centerX()} ${rect.centerY()}").close()
         val t0 = System.currentTimeMillis()
-        while (System.currentTimeMillis() - t0 < 30_000 && AppLog.lines.value.none { it.contains("Preview animation") }) Thread.sleep(200)
-        val animLine = AppLog.lines.value.lastOrNull { it.contains("Preview animation") } ?: "(no animation line)"
+        while (System.currentTimeMillis() - t0 < 30_000 && newLines().none { it.contains("Preview animation") }) Thread.sleep(200)
+        val animLine = newLines().lastOrNull { it.contains("Preview animation") } ?: "(no animation line)"
         say("gif: $animLine")
         Thread.sleep(1_000)
         val a = crop(ui.takeScreenshot(), rect)

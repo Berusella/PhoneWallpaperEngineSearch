@@ -23,8 +23,6 @@ import io.github.berusella.wesearch.ui.theme.WeColors
 import io.github.berusella.wesearch.ui.theme.WeSpacing
 import io.github.berusella.wesearch.ui.theme.WeType
 
-const val APP_BANNER_TAG = "app-banner"
-
 fun appBannerTag(b: GlobalBanner) = "app-banner-" + b.name.lowercase()
 
 /**
@@ -41,7 +39,7 @@ fun AppBanner(banner: GlobalBanner, tab: BannerTab, onAction: () -> Unit, modifi
             .background(WeColors.warnTint)
             .padding(start = WeSpacing.row, end = 4.dp)
             .semantics { liveRegion = LiveRegionMode.Polite }
-            .testTag(APP_BANNER_TAG)
+            // One tag per node (a second testTag on the same node would be ignored).
             .testTag(appBannerTag(banner)),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(WeSpacing.gutter),
