@@ -124,6 +124,25 @@ The emulator smoke test (`anonymousQueryFiles`) runs the same search inside the 
 
 `whoami` and `download` exit at once with code 2, without contacting Steam, when there's no saved token.
 
+## Sign-in and privacy
+
+The password goes only to Steam, over the Steam connection; the app doesn't store it and wipes it from memory when the attempt ends. Steam returns a refresh token, which the app keeps encrypted with a key in the Android Keystore (below), so the next start needs no password. Sign out deletes the token and the key. The log never contains the password, Steam Guard codes or tokens, and shows the account name as `<account>`. There is no analytics or other network traffic besides Steam and Steam's image servers.
+
+## Permissions
+
+- Internet and network state: Steam, preview images, and noticing when the phone goes offline or comes back.
+- All files access (`MANAGE_EXTERNAL_STORAGE`): writes the download folder with plain file paths, including files Termux or an earlier install created. Only asked for from the Downloads tab or Settings.
+- Foreground service (data sync), notifications and a partial wake lock: keep a running download or a waiting Steam Guard sign-in alive in the background, with one notification. The wake lock is held only while a job runs.
+- Package visibility for the Steam app only, for "Open the Steam app" during sign-in.
+
+## Known limits
+
+- Wallpaper Engine on Android plays Scene and Video wallpapers, silently; Web and Application wallpapers don't play there, and video above 1920×1088 may stutter or show glitches. The app downloads them anyway, after a warning.
+- One download at a time (see below).
+- Author names need a signed-in session; anonymous browsing shows none.
+- The image cache size applies the next time the app starts.
+- The signed-in paths (password sign-in, token logon, a real depot download) are not run by any automated test, minified or not: they need an account, and no test or agent signs in. They are tested by hand on the phone.
+
 ## How the app stores the token
 
 `TokenStore` creates an AES-256-GCM key inside the Android Keystore, encrypts the account name and refresh token with it, and writes the result to the app's `no_backup` folder. The manifest turns off backups (`allowBackup="false"` and data extraction rules that exclude everything). It uses the Keystore directly because every API in `androidx.security:security-crypto` (EncryptedSharedPreferences) has been deprecated since version 1.1.0.
@@ -146,7 +165,11 @@ Browsing, downloads and the password sign-in use `SteamConnection`, which lives 
 - The marker `.we-browser.json` has the web app's exact format (keys, types, Python's `json.dump(..., indent=1)`), so both tools read each other's folders.
 - One download at a time, no option for two: JavaSteam 1.8.0's DepotDownloader keeps its depot bookkeeping in a process-wide singleton (`DepotConfigStore.instance` and its file path), so two downloads in one process would write each other's manifest ids, whether they share a Steam session or not. The dispatcher itself supports two slots with separate login ids, and its tests run it that way.
 
-R8_PLACEHOLDER
+## R8 and APK size
+
+Release builds are minified with R8 (`isMinifyEnabled`, `isShrinkResources`, rules in `app/proguard-rules.pro`). The emulator tests run against the `qa` build type: `initWith(release)`, so the same R8 rules, but debug-signed and with x86_64 added; `proguard-qa.pro` keeps the libraries the instrumented tests call (Kotlin, coroutines, Compose, lifecycle) and `proguard-test.pro` covers the test APK, which R8 processes too. R8's own record (mapping, removed code, final configuration, missing classes) is uploaded as `r8-outputs` on every run.
+
+R8_DETAILS
 
 ## Workarounds for JavaSteam 1.8.0 on Termux
 

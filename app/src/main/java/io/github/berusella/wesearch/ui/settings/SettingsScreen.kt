@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -172,14 +173,14 @@ private fun Account(ui: SettingsUi, actions: SettingsActions, onSignOut: () -> U
         s is SessionState.SignedIn -> {
             Status("Signed in to Steam", ok = true)
             Help("Downloads use this account. ${s.licenses} licenses.")
-            Row2 { WeButton("Sign out", onClick = onSignOut, kind = WeButtonKind.DANGER) }
+            Row2 { WeButton("Sign out", onClick = onSignOut, kind = WeButtonKind.QUIET, textColor = WeColors.exc) }
         }
         s is SessionState.Offline -> {
             Status("Signed in, not connected")
             NoteBlock(s.message)
             Row2 {
                 WeButton("Retry", onClick = actions.retrySavedLogin, kind = WeButtonKind.FILLED)
-                WeButton("Sign out", onClick = onSignOut, kind = WeButtonKind.DANGER)
+                WeButton("Sign out", onClick = onSignOut, kind = WeButtonKind.QUIET, textColor = WeColors.exc)
             }
         }
         ui.signingIn || s is SessionState.Working || s is SessionState.AwaitingApproval || s is SessionState.AwaitingCode -> {
@@ -239,7 +240,7 @@ private fun Folder(ui: SettingsUi, actions: SettingsActions, folderText: String?
             }, kind = WeButtonKind.QUIET)
         }
     }
-    Help("A folder in shared storage, for example ${ui.defaultFolder}. Changing it never moves or deletes files already downloaded; a download that is running finishes in the old folder.")
+    Help("A folder in shared storage. Changing it never moves or deletes files already downloaded; a download that is running finishes in the old folder.")
     Help("Downloads run one at a time.")
     if (ui.storageGranted) {
         Status("All files access is on", ok = true)
@@ -253,7 +254,8 @@ private fun Folder(ui: SettingsUi, actions: SettingsActions, folderText: String?
 @Composable
 private fun Images(ui: SettingsUi, actions: SettingsActions) {
     Text("Cache size", style = WeType.body, color = WeColors.text2)
-    Column(Modifier.selectableGroup()) {
+    // The radio's 44 dp target has its circle inset; pull it to the section's edge.
+    Column(Modifier.selectableGroup().offset(x = (-12).dp)) {
         for (mb in AppSettings.IMAGE_CACHE_CHOICES) {
             RadioRow("$mb MB", ui.settings.imageCacheMb == mb, onClick = { actions.setImageCacheMb(mb) })
         }

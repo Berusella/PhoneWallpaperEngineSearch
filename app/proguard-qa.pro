@@ -3,9 +3,9 @@
 # that the release rules decide for JavaSteam, protobuf, BouncyCastle, ktor or zstd.
 -keep class kotlin.** { *; }
 -keep class kotlinx.coroutines.** { *; }
--keep class androidx.compose.** { *; }
--keep class androidx.lifecycle.** { *; }
--keep class androidx.activity.** { *; }
--keep class androidx.core.** { *; }
--keep class androidx.test.** { *; }
+# All of androidx: the test runner uses androidx.tracing, androidx.concurrent and others that the
+# app ships but (after shrinking) would not have whole. None of it is reflection-sensitive app code.
+-keep class androidx.** { *; }
+-keep class com.google.common.** { *; }
+-dontwarn com.google.common.**
 -dontwarn androidx.test.**
