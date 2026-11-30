@@ -90,7 +90,7 @@ class AppGraph(private val context: Context) {
     @Volatile private var wake: (() -> Unit)? = null
 
     /** jobs.json and the dispatcher; one download at a time (see DownloadQueue). */
-    val queue = DownloadQueue(
+    val queue: DownloadQueue = DownloadQueue(
         scope = scope,
         store = JsonStore(File(context.filesDir, "jobs.json"), QueueFile.serializer(), AppLog::i),
         env = SteamDownloadEnv(context, connection) { storageGranted.value },
@@ -101,7 +101,7 @@ class AppGraph(private val context: Context) {
     )
 
     /** The Downloaded list and the Downloaded marks. */
-    val library = LibraryScanner(scope, root = { downloadRoot.value }, jobs = { queue.state.value.jobs }, log = AppLog::i)
+    val library: LibraryScanner = LibraryScanner(scope, root = { downloadRoot.value }, jobs = { queue.state.value.jobs }, log = AppLog::i)
 
     /** The detail screen's Download box, backed by the queue. */
     val downloadButtons = QueueButtons(queue, library, connection.hasLogin, storageGranted)

@@ -215,7 +215,7 @@ class DetailScreenshotTest {
     @Config(qualifiers = W411)
     fun sceneQueued411() {
         setScreen { Detail(ready(DetailFixtures.scene, "Example Studio"), download = DlButton.Queued(2, paused = false)) }
-        save("55_detail_scene_queued_411")
+        save("68_detail_scene_queued_411")
     }
 
     @Test

@@ -20,7 +20,7 @@ refreshtoken*
 *.secret
 
 # Download output and DepotDownloader state
-downloads/
+/downloads/
 out/
 .DepotDownloader/
 depots/
