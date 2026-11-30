@@ -19,10 +19,12 @@ dependencies {
     api(libs.javasteam)
     api(libs.javasteam.depotdownloader)
     // JavaSteam publishes coroutines as a runtime-only dependency, but DepotDownloader's
-    // constructor mentions kotlinx.coroutines.Job, so the compiler needs it too.
-    implementation(libs.kotlinx.coroutines)
-    // Also runtime-only in JavaSteam; SteamSession builds a PublishedFile request message.
-    implementation(libs.protobuf.java)
+    // constructor mentions kotlinx.coroutines.Job, and WorkshopCatalog is a suspend API, so
+    // the compiler needs it here and in every front end.
+    api(libs.kotlinx.coroutines)
+    // Also runtime-only in JavaSteam; SteamSession and CmCatalog build PublishedFile request
+    // messages, and CmCatalog's raw calls return protobuf messages.
+    api(libs.protobuf.java)
     // Also runtime-only there; DownloadBookkeeping passes an okio Path to DepotConfigStore.
     implementation(libs.okio)
 

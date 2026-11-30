@@ -18,6 +18,7 @@ import `in`.dragonbra.javasteam.steam.handlers.steamunifiedmessages.SteamUnified
 import `in`.dragonbra.javasteam.steam.steamclient.AsyncJobFailedException
 import `in`.dragonbra.javasteam.steam.steamclient.SteamClient
 import `in`.dragonbra.javasteam.steam.steamclient.callbackmgr.CallbackManager
+import `in`.dragonbra.javasteam.steam.steamclient.callbackmgr.CallbackMsg
 import `in`.dragonbra.javasteam.steam.steamclient.callbacks.ConnectedCallback
 import `in`.dragonbra.javasteam.steam.steamclient.callbacks.DisconnectedCallback
 import java.io.Closeable
@@ -120,6 +121,7 @@ class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
         log("connected to ${client.currentEndpoint}")
     }
 
+    /** Anonymous logon: no account; enough for Workshop queries (see README) but not for Wallpaper Engine downloads. */
     fun logOnAnonymous(timeoutSec: Long = 30): LogOnOutcome {
         steamUser.logOnAnonymous()
         return awaitLogOn(timeoutSec)
@@ -323,6 +325,21 @@ class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
         }
     }
 
+    /** SteamID64 of the logged-on account (anonymous accounts too), or null before a successful logon. */
+    val steamId: String?
+        get() = loggedOn.takeIf { it.isDone && !it.isCompletedExceptionally }?.getNow(null)
+            ?.takeIf { it.result == EResult.OK }?.clientSteamID?.render()
+
+    /**
+     * Completes with true (we disconnected) or false (Steam or the network did) when the
+     * current connection ends. A session is one-shot: after that, build a new one.
+     */
+    fun whenDisconnected(): CompletableFuture<Boolean> = disconnected
+
+    /** Subscribes to a JavaSteam callback on this session's callback thread (e.g. persona state). */
+    fun <T : CallbackMsg> subscribe(type: Class<T>, handler: (T) -> Unit): Closeable =
+        manager.subscribe(type) { handler(it) }.also { synchronized(subscriptions) { subscriptions += it } }
+
     /** True while connected and logged on (OK). */
     val isLoggedOn: Boolean
         get() = client.isConnected && !disconnected.isDone &&
@@ -372,7 +389,7 @@ class SteamSession(private val log: (String) -> Unit = {}) : Closeable {
             // best effort: we are shutting down anyway
         } finally {
             pumping = false
-            subscriptions.forEach { runCatching { it.close() } }
+            synchronized(subscriptions) { subscriptions.forEach { runCatching { it.close() } } }
         }
     }
 
