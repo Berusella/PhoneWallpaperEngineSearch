@@ -182,6 +182,21 @@ class HostileInputTest {
         assertTrue(!empty.exists())
     }
 
+    // C-L9 (core part): a damaged image is a plain ConvertException, not an IIOException.
+    @Test
+    fun aDamagedPngIsAPlainError() {
+        val png = Fixtures.png(10, 6, Fixtures::pattern)
+        val cut = png.copyOf(20) // signature and part of IHDR
+        val tex = Fixtures.tex(texW = 16, texH = 8, imageFormat = Tex.IMAGE_PNG, images = listOf(listOf(Fixtures.Mip(10, 6, cut))))
+        val dir = Fixtures.sceneDir(tmp.newFolder("src"), extraTex = listOf("materials/cut.tex" to tex))
+        try {
+            SceneConverter.plan(dir, decoder)
+            fail("planned")
+        } catch (e: ConvertException) {
+            assertTrue(e.message, e.message!!.contains("cut.tex"))
+        }
+    }
+
     @Test
     fun outOfMemoryWhileReadingATextureBecomesAPlainError() {
         val dir = Fixtures.sceneDir(tmp.newFolder("src"))

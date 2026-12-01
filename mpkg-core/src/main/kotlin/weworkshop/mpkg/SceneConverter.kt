@@ -308,8 +308,12 @@ object SceneConverter {
                 len = m.dataLen
             }
             payload = maxOf(payload, len.toLong())
-            val b = decoder.bounds(bytes, off, len)
-                ?: throw ConvertException("The image inside ${e.name} can't be read (not a PNG or JPEG this phone decodes).")
+            val b = try {
+                decoder.bounds(bytes, off, len)
+            } catch (x: Exception) {
+                // A damaged image (ImageIO throws IIOException for a cut-off PNG header).
+                throw ConvertException("The image inside ${e.name} can't be read (${x.message ?: x.javaClass.simpleName}).", x)
+            } ?: throw ConvertException("The image inside ${e.name} can't be read (not a PNG or JPEG this phone decodes).")
             val s = cropped(t, b)
             if (largest == null || s.width.toLong() * s.height > largest.width.toLong() * largest.height) largest = s
         }
