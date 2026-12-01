@@ -330,6 +330,9 @@ class DownloadQueue(
     fun suspendAll() {
         val stopping = synchronized(lock) {
             opened = false
+            // Queued jobs no longer count as work: the summary (and the service) must see that now,
+            // also when nothing runs (B-L9).
+            publishSummary()
             runs.toMap()
         }
         if (stopping.isNotEmpty()) log("Stopping ${stopping.size} download(s); they resume when the app is opened")
@@ -341,7 +344,8 @@ class DownloadQueue(
     fun saveNow() = save()
 
     private fun stopRun(id: Long, run: Run, why: Stop) {
-        if (run.stop == null) run.stop = why
+        // The user's Cancel wins over a stop that would put the job back in the queue (B-L8).
+        if (run.stop == null || (why == Stop.USER && (run.stop == Stop.OFFLINE || run.stop == Stop.SUSPEND))) run.stop = why
         log("Stopping download $id (${why.name.lowercase().replace('_', ' ')})")
         // The downloader polls its cancel check every second; before that, cancel the coroutine
         // (that also interrupts a blocking connect or logon).
@@ -637,6 +641,8 @@ class DownloadQueue(
     }
 
     private fun save() {
+        // Before load() the state is not the file's: writing it would replace jobs.json (B-L10).
+        if (!loaded) return
         lastSave = clock()
         saves.trySend(Unit)
     }

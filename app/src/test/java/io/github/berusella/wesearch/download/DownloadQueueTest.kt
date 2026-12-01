@@ -718,4 +718,63 @@ class DownloadQueueTest {
         assertEquals(JobState.DONE, q.state(702))
         assertEquals(5_000_000L, q.state.value.job(702)!!.fileSize)
     }
+
+    /** Review 1, B-L8: Cancel while the job is already stopping for a lost network cancels it instead of re-queueing it. */
+    @Test
+    fun cancelDuringAnOfflineStopCancels() = runTest {
+        val env = FakeEnv()
+        lateinit var q: DownloadQueue
+        env.script = { id, dir, isCancelled, _ ->
+            File(dir, "half.mp4").writeBytes(ByteArray(10))
+            q.setNetwork(false) // the network goes away...
+            q.cancel(id) // ...and the user taps Cancel while the job winds down
+            while (!isCancelled()) delay(100)
+            DlResult(false, 0, 0, "cancelled")
+        }
+        q = queue(env)
+        q.enqueue(snap(801))
+        advanceUntilIdle()
+        assertEquals(JobState.CANCELLED, q.state(801))
+        q.setNetwork(true)
+        advanceUntilIdle()
+        assertEquals(JobState.CANCELLED, q.state(801))
+        assertEquals(listOf(801L), env.downloadCalls)
+    }
+
+    /** Review 1, B-L9: Android's time limit with jobs only waiting: the summary stops calling it work at once. */
+    @Test
+    fun suspendWithNothingRunningPublishesTheSummary() = runTest {
+        val env = FakeEnv()
+        val q = queue(env)
+        q.setNetwork(false)
+        q.enqueue(snap(811))
+        advanceUntilIdle()
+        assertTrue(q.summary.value.working)
+        q.suspendAll()
+        assertFalse(q.summary.value.working)
+        // Opening the app makes it work again (the service is started for that change).
+        q.setAppOpened()
+        assertTrue(q.summary.value.working)
+    }
+
+    /** Review 1, B-L10: a save before load() must not replace jobs.json. */
+    @Test
+    fun nothingIsSavedBeforeTheFileWasRead() = runTest {
+        val existing = QueueFile(jobs = listOf(io.github.berusella.wesearch.logic.Job(id = 821, title = "Saved", state = JobState.QUEUED)))
+        store().write(existing)
+        val q = DownloadQueue(
+            scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
+            store = store(),
+            env = FakeEnv(),
+            root = ::root,
+            clock = { now++ },
+        )
+        q.saveNow()
+        q.suspendAll()
+        advanceUntilIdle()
+        assertEquals(listOf(821L), store().read()!!.jobs.map { it.id })
+        q.load()
+        advanceUntilIdle()
+        assertEquals(listOf(821L), store().read()!!.jobs.map { it.id })
+    }
 }
