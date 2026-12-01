@@ -59,8 +59,9 @@ object DownloadFolder {
         if (p == "/") return "The filesystem root can't be the download folder."
         // App-private storage: this app's own folders, any app's Android/data or Android/obb, /data.
         val privateDirs = appPrivate.map { canonicalOrAbsolute(it).path }
-        if (privateDirs.any { isInside(p, it) }) return "That folder is app-private storage. Wallpaper Engine can't read it there."
-        if (isInside(p, File(root, "Android").path)) return "Android/data and Android/obb belong to apps. Choose a folder outside Android."
+        // Shared storage ignores letter case ("android/data" is Android/data), so these two compare without it (B-L6).
+        if (privateDirs.any { isInsideIgnoreCase(p, it) }) return "That folder is app-private storage. Wallpaper Engine can't read it there."
+        if (isInsideIgnoreCase(p, File(root, "Android").path)) return "Android/data and Android/obb belong to apps. Choose a folder outside Android."
         if (isInside(p, "/data")) return "That folder is app-private storage. Wallpaper Engine can't read it there."
         if (SYSTEM_ROOTS.any { isInside(p, it) } && !isInside(p, root.path)) return "That is a system folder. Choose a folder in shared storage."
         if (p == root.path) return "Choose a folder inside shared storage, not its top level."
@@ -95,6 +96,8 @@ object DownloadFolder {
         if (d.isEmpty()) return true
         return p == d || p.startsWith("$d/")
     }
+
+    fun isInsideIgnoreCase(p: String, dir: String): Boolean = isInside(p.lowercase(java.util.Locale.ROOT), dir.lowercase(java.util.Locale.ROOT))
 
     private fun canonicalOrAbsolute(f: File): File = try {
         f.canonicalFile
