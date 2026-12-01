@@ -1,0 +1,131 @@
+package weworkshop.mpkg
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.RandomAccessFile
+
+/** Crafted packages and textures (review 1-C): they must end in a plain error, never an OOM or an index exception. */
+class HostileInputTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val decoder = ImageIoDecoder()
+
+    /** A package header for entries of the given sizes (offsets back to back); the data is written by the caller. */
+    private fun pkgHeader(entries: List<Pair<String, Long>>): ByteArray {
+        val o = ByteArrayOutputStream()
+        val vb = "PKGV0023".toByteArray()
+        o.write(Le.bytes(vb.size)); o.write(vb)
+        o.write(Le.bytes(entries.size))
+        var off = 0L
+        for ((name, size) in entries) {
+            val nb = name.toByteArray()
+            o.write(Le.bytes(nb.size)); o.write(nb)
+            o.write(Le.bytes(off.toInt())); o.write(Le.bytes(size.toInt()))
+            off += size
+        }
+        return o.toByteArray()
+    }
+
+    private fun withInt(b: ByteArray, at: Int, v: Int): ByteArray = b.copyOf().also { Le.bytes(v).copyInto(it, at) }
+
+    // C-L1
+    @Test
+    fun mipSizeNearIntMaxIsAFormatError() {
+        val ok = Fixtures.tex(container = "TEXB0001", texW = 4, texH = 4, images = listOf(listOf(Fixtures.Mip(2, 2, ByteArray(8)), Fixtures.Mip(1, 1, ByteArray(4)))))
+        // TEXV0005\0 TEXI0001\0 (18) + 7 ints (28) + TEXB0001\0 (9) + count (4) + mip count (4) + w, h (8): the first size.
+        for (v in listOf(Int.MAX_VALUE, Int.MAX_VALUE - 10, -1)) {
+            try {
+                Tex.parse(withInt(ok, 71, v))
+                fail("size $v accepted")
+            } catch (e: TexFormatException) {
+                // expected
+            }
+        }
+        // The last mip's size too: it must not parse with a negative tail.
+        val lastSizeAt = ok.size - 4 - 4
+        try {
+            Tex.parse(withInt(ok, lastSizeAt, Int.MAX_VALUE))
+            fail("last size accepted")
+        } catch (e: TexFormatException) {
+            // expected
+        }
+    }
+
+    @Test
+    fun parsingFromTheFileGivesTheSameAsFromAnArray() {
+        val samples = listOf(
+            Fixtures.tex(texW = 8, texH = 8, imageFormat = Tex.IMAGE_MP4, videoMp4 = 1, v4Condition = true, images = listOf(listOf(Fixtures.Mip(8, 8, ByteArray(12))))),
+            Fixtures.tex(texW = 8, texH = 8, imageFormat = Tex.IMAGE_PNG, images = listOf(listOf(Fixtures.Mip(8, 8, ByteArray(5000) { it.toByte() }))), tail = "TEXS0003".toByteArray()),
+            Fixtures.tex(container = "TEXB0002", texW = 4, texH = 4, images = listOf(listOf(Fixtures.Mip(2, 2, ByteArray(9), lz4 = true, decompressed = 40)))),
+        )
+        for (b in samples) {
+            val f = File(tmp.root, "t.bin")
+            f.writeBytes(ByteArray(7) + b + ByteArray(3))
+            val a = Tex.parse(b)
+            val c = RandomAccessFile(f, "r").use { Tex.parse(it, 7, b.size) }
+            assertEquals(a.container, c.container)
+            assertEquals(a.tailStart, c.tailStart)
+            assertEquals(a.totalSize, c.totalSize)
+            assertEquals(a.images.map { im -> im.map { listOf(it.w, it.h, it.lz4, it.decompressed, it.dataOff, it.dataLen) } }, c.images.map { im -> im.map { listOf(it.w, it.h, it.lz4, it.decompressed, it.dataOff, it.dataLen) } })
+        }
+    }
+
+    // C-M4
+    @Test
+    fun lz4SizeTheDataCantProduceIsRefusedBeforeAllocating() {
+        val bomb = Fixtures.tex(texW = 16, texH = 16, imageFormat = Tex.IMAGE_PNG, images = listOf(listOf(Fixtures.Mip(16, 16, ByteArray(40) { 0x11 }, lz4 = true, decompressed = 0x7ffffff0))))
+        val dir = Fixtures.sceneDir(tmp.newFolder("src"), extraTex = listOf("materials/bomb.tex" to bomb))
+        try {
+            SceneConverter.plan(dir, decoder)
+            fail("planned")
+        } catch (e: ConvertException) {
+            assertTrue(e.message, e.message!!.contains("bomb.tex"))
+        }
+        try {
+            Lz4.decompress(ByteArray(40), 0, 40, 0x7ffffff0)
+            fail("decompressed")
+        } catch (e: IllegalArgumentException) {
+            // expected
+        }
+    }
+
+    @Test
+    fun aLargeCopiedTextureIsNotLoaded() {
+        // A 900 MB video texture (a sparse file): more than the test JVM's heap. Only its header may be read.
+        val dataLen = 900L * 1024 * 1024
+        val head = Fixtures.tex(texW = 8, texH = 8, imageFormat = Tex.IMAGE_MP4, videoMp4 = 1, v4Condition = true, images = listOf(listOf(Fixtures.Mip(8, 8, ByteArray(0)))))
+        val texHead = withInt(head, head.size - 4, dataLen.toInt())
+        val scene = Fixtures.SCENE_JSON.toByteArray()
+        val dir = tmp.newFolder("big")
+        val hdr = pkgHeader(listOf("scene.json" to scene.size.toLong(), "materials/clip.tex" to texHead.size + dataLen))
+        RandomAccessFile(File(dir, "scene.pkg"), "rw").use {
+            it.write(hdr); it.write(scene); it.write(texHead)
+            it.setLength(hdr.size + scene.size + texHead.size + dataLen)
+        }
+        File(dir, "project.json").writeText("{\"title\":\"x\",\"type\":\"scene\"}")
+        val plan = SceneConverter.plan(dir, decoder)
+        assertEquals(TexKind.VIDEO, plan.textures.single().kind)
+    }
+
+    @Test
+    fun outOfMemoryWhileReadingATextureBecomesAPlainError() {
+        val dir = Fixtures.sceneDir(tmp.newFolder("src"))
+        val oomDecoder = object : ImageDecoder {
+            override fun bounds(data: ByteArray, off: Int, len: Int): Size? = throw OutOfMemoryError("test")
+            override fun decode(data: ByteArray, off: Int, len: Int): DecodedImage = throw OutOfMemoryError("test")
+        }
+        try {
+            SceneConverter.plan(dir, oomDecoder)
+            fail("planned")
+        } catch (e: ConvertException) {
+            assertTrue(e.message, e.message!!.startsWith("Not enough memory"))
+        }
+    }
+}
