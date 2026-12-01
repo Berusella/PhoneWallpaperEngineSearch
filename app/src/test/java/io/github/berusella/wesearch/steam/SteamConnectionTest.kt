@@ -52,13 +52,17 @@ class FakeHandle(val n: Int, private val script: FakeSteam) : SessionHandle {
 
     override fun logOnWithToken(accountName: String, refreshToken: String, timeoutSec: Long): LogOnOutcome {
         script.tokenLogons += refreshToken
+        script.onTokenLogon?.invoke()
         val r = script.tokenResults.pollFirst() ?: EResult.OK
         loggedOn = r == EResult.OK
         if (loggedOn) user = accountName
         return LogOnOutcome(r, null, null)
     }
 
-    override fun awaitLicenses(timeoutSec: Long): List<License> = emptyList()
+    override fun awaitLicenses(timeoutSec: Long): List<License> {
+        script.onLicenses?.invoke()
+        return emptyList()
+    }
     override val isLoggedOn: Boolean get() = loggedOn && !closed && !disconnected.isDone
     override fun whenDisconnected(): CompletableFuture<Boolean> = disconnected
 
@@ -95,6 +99,8 @@ class FakeSteam {
     val anonResults = ArrayDeque<EResult>()
     val tokenResults = ArrayDeque<EResult>()
     val tokenLogons = mutableListOf<String>()
+    var onTokenLogon: (() -> Unit)? = null
+    var onLicenses: (() -> Unit)? = null
     val queriesOn = mutableListOf<Int>()
     var authTokens = AuthTokens("acc", "new-refresh", "access")
 
@@ -120,9 +126,12 @@ class FakeSteam {
 class MemoryLogins(var login: SavedLogin? = null) : LoginStore {
     var deletes = 0
     var broken = false
+    /** Runs inside save(), before the login is stored. */
+    var beforeSave: (() -> Unit)? = null
     override fun exists() = login != null || broken
     override fun load(): SavedLogin? = if (broken) throw IllegalStateException("bad tag") else login
     override fun save(login: SavedLogin) {
+        beforeSave?.let { beforeSave = null; it() }
         this.login = login
         broken = false
     }
@@ -451,6 +460,65 @@ class SteamConnectionTest {
         c.signIn("acc", "pw".toCharArray(), preferCode = false)
         advanceUntilIdle()
         assertEquals(ConnState.SignedIn(0), c.state.value)
+    }
+
+    @Test
+    fun cancelAfterSteamAcceptedDeletesTheJustSavedLogin() = runTest {
+        val steam = FakeSteam()
+        val logins = MemoryLogins()
+        val c = connection(steam, logins)
+        c.query()
+        // The user taps Cancel while the screen says "Signing in" (token already saved).
+        steam.onTokenLogon = { c.cancelSignIn() }
+        c.signIn("acc", "pw".toCharArray(), preferCode = false)
+        advanceUntilIdle()
+        assertEquals(null, logins.login)
+        assertFalse(c.hasLogin.value)
+        assertFalse(c.signingIn.value)
+        assertEquals(ConnState.Anonymous, c.state.value)
+        assertEquals(SessionState.SignedOut("Sign-in cancelled."), c.account.value)
+    }
+
+    @Test
+    fun cancelWhileWaitingForLicensesDeletesTheLoginToo() = runTest {
+        val steam = FakeSteam()
+        val logins = MemoryLogins()
+        val c = connection(steam, logins)
+        steam.onLicenses = { c.cancelSignIn() }
+        c.signIn("acc", "pw".toCharArray(), preferCode = false)
+        advanceUntilIdle()
+        assertEquals(null, logins.login)
+        assertFalse(c.hasLogin.value)
+        assertTrue(steam.handles.last().closed)
+    }
+
+    @Test
+    fun signOutBeforeTheTokenIsWrittenStillLeavesNoLogin() = runTest {
+        val steam = FakeSteam()
+        val logins = MemoryLogins()
+        val c = connection(steam, logins)
+        c.query()
+        // Sign out runs after Steam accepted the sign-in but before save() writes the file.
+        logins.beforeSave = { c.signOut() }
+        c.signIn("acc", "pw".toCharArray(), preferCode = false)
+        advanceUntilIdle()
+        assertEquals(null, logins.login)
+        assertFalse(c.hasLogin.value)
+        assertTrue(c.state.value !is ConnState.SignedIn)
+    }
+
+    @Test
+    fun signOutWhileTheNewSessionWaitsForLicensesDoesNotInstallIt() = runTest {
+        val steam = FakeSteam()
+        val logins = MemoryLogins()
+        val c = connection(steam, logins)
+        c.query()
+        steam.onLicenses = { c.signOut() }
+        c.signIn("acc", "pw".toCharArray(), preferCode = false)
+        advanceUntilIdle()
+        assertEquals(null, logins.login)
+        assertTrue(c.state.value !is ConnState.SignedIn)
+        assertTrue(steam.handles[1].closed)
     }
 
     @Test

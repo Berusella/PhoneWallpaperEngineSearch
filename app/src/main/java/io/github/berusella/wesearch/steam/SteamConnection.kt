@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -393,12 +394,15 @@ class SteamConnection(
      * on success and is closed otherwise. Browsing goes on meanwhile on the old connection.
      */
     fun signIn(username: String, password: CharArray, preferCode: Boolean) {
+        // A sign-out after this point wins: the attempt neither keeps its token nor installs its session.
+        val myEpoch: Int
         synchronized(lock) {
             if (_signingIn.value || authJob?.isActive == true) {
                 password.fill('\u0000')
                 return
             }
             _signingIn.value = true
+            myEpoch = epoch
         }
         _lastError.value = null
         _notice.value = null
@@ -408,6 +412,7 @@ class SteamConnection(
         authJob = scope.launch {
             var h: SessionHandle? = null
             var installed = false
+            var saved = false
             var failure: String? = "Sign-in cancelled."
             // Keeps polling Steam while the screen is off during the wait (the flow gives up after 15 minutes).
             val releaseWake = wakeLock("WeSearch:signin", 20 * 60 * 1000L)
@@ -438,8 +443,18 @@ class SteamConnection(
 
                 step.value = SessionState.Working("Saving the login", interactive = true)
                 tokens.save(SavedLogin(result.accountName, result.refreshToken))
-                _hasLogin.value = true
-                needsLogin.value = null
+                saved = true
+                // tokens.save is not a cancellation point: a Cancel or a sign-out that came
+                // meanwhile must not leave this token behind (handled in the catch below).
+                val current = synchronized(lock) {
+                    (epoch == myEpoch && isActive).also {
+                        if (it) {
+                            _hasLogin.value = true
+                            needsLogin.value = null
+                        }
+                    }
+                }
+                if (!current) throw CancellationException("cancelled or signed out while saving the login")
                 log("Refresh token saved (AES-GCM, key in Android Keystore)")
 
                 step.value = SessionState.Working("Signing in", interactive = true)
@@ -454,15 +469,20 @@ class SteamConnection(
                 val lic = runInterruptible { session.awaitLicenses(logonTimeoutSec) }
                 log("Licenses: ${lic.size}")
                 mutex.withLock {
-                    installed = install(Live(session, user = true, licenses = lic, epoch = epoch, closer = ::closeLater))
+                    ensureActive() // the uncontended lock is no cancellation point
+                    installed = install(Live(session, user = true, licenses = lic, epoch = myEpoch, closer = ::closeLater))
                 }
                 if (!installed) closeQuietly(h) else failure = null
             } catch (e: CancellationException) {
                 closeQuietly(h)
                 log("Sign-in cancelled")
+                // Also after a sign-out: a reconnect may have logged on with the token meanwhile.
+                if (saved && !installed) discardLogin("the login saved by the cancelled sign-in was deleted")
             } catch (e: InterruptedException) {
                 closeQuietly(h)
                 log("Sign-in cancelled")
+                // Also after a sign-out: a reconnect may have logged on with the token meanwhile.
+                if (saved && !installed) discardLogin("the login saved by the cancelled sign-in was deleted")
             } catch (e: AuthFailure) {
                 closeQuietly(h)
                 logError("Sign-in failed: ${e.message}" + (e.result?.let { " ($it)" } ?: ""), e.cause ?: e)
@@ -546,6 +566,19 @@ class SteamConnection(
     /** Deletes the saved login and goes back to an anonymous connection. Downloads must be cancelled first. */
     fun signOut() {
         cancelSignIn()
+        discardLogin(null)
+        needsLogin.value = null
+        log("Signed out; the saved login and its Keystore key were deleted")
+        clearSecrets()
+        _notice.value = "Signed out. The saved login was deleted."
+        if (uiActive) kick()
+    }
+
+    /**
+     * Deletes the saved login and retires a signed-in session; any logon begun before this
+     * can't install itself any more (the epoch changes). Logs [why] when given.
+     */
+    private fun discardLogin(why: String?) {
         val old: Live?
         synchronized(lock) {
             epoch++
@@ -554,13 +587,12 @@ class SteamConnection(
         }
         tokens.delete()
         _hasLogin.value = false
-        needsLogin.value = null
         old?.retire()
         if (old != null) _link.value = LinkState.Down
-        log("Signed out; the saved login and its Keystore key were deleted")
-        clearSecrets()
-        _notice.value = "Signed out. The saved login was deleted."
-        if (uiActive) kick()
+        if (why != null) {
+            log("Sign-in: $why")
+            if (old != null && wanted()) kick()
+        }
     }
 
     // ---- self-tests ----------------------------------------------------------------
