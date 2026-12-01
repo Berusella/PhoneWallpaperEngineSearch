@@ -44,7 +44,26 @@ object ConvertCli {
             val outFile = File(args[1])
             if (!File(dir, "scene.pkg").isFile) return usage("${dir.path} holds no scene.pkg")
             if (!outFile.name.endsWith(".mpkg")) return usage("OUT should end in .mpkg")
+            convert(dir, outFile, reduction, quality, screen, work, noLz4, noShader, keepAudio, noBake)
+        } catch (e: IllegalArgumentException) {
+            usage(e.message ?: "bad arguments")
+        }
+    }
 
+    /** The conversion itself: every failure from here on is "failed" (exit 1), never a usage error or a stack trace. */
+    private fun convert(
+        dir: File,
+        outFile: File,
+        reduction: Int?,
+        quality: Quality?,
+        screen: Int,
+        work: File?,
+        noLz4: Boolean,
+        noShader: Boolean,
+        keepAudio: Boolean,
+        noBake: Boolean,
+    ): Int {
+        return try {
             val decoder = ImageIoDecoder()
             val t0 = System.nanoTime()
             val plan = SceneConverter.plan(dir, decoder)
@@ -77,8 +96,12 @@ object ConvertCli {
         } catch (e: ConvertCancelledException) {
             err("cancelled")
             1
-        } catch (e: IllegalArgumentException) {
-            usage(e.message ?: "bad arguments")
+        } catch (e: OutOfMemoryError) {
+            err("failed: not enough memory (try a larger -Xmx or --reduction 2)")
+            1
+        } catch (e: Exception) {
+            err("failed: ${e.javaClass.simpleName}${e.message?.let { ": $it" } ?: ""}")
+            1
         }
     }
 

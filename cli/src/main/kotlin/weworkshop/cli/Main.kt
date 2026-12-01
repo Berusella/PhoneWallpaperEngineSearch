@@ -70,6 +70,7 @@ private val HELP = """
             --screen PX         the screen's long edge for --quality auto (default 2280)
             --no-lz4            store converted textures uncompressed
             --no-shader-patch   copy shaders unchanged
+            --no-bake           leave scene.json's option values as they are
             --keep-audio        keep sound files (dropped by default)
             --work DIR          scratch folder (default: a temp folder)
       auth-probe [SECONDS]      Test waiting for Steam Guard without an account: start a QR
