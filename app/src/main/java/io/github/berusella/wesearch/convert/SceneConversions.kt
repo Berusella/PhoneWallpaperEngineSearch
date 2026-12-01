@@ -84,7 +84,8 @@ interface ConvertEnv {
 
     /** Usable bytes on the volume of [dir], or null when unknown. */
     fun freeBytes(dir: File): Long? = try {
-        dir.usableSpace.takeIf { it > 0 }
+        // usableSpace is 0 both for a full disk and for a path that doesn't exist: only the second is "unknown".
+        if (dir.exists()) dir.usableSpace else null
     } catch (_: Exception) {
         null
     }
@@ -151,7 +152,9 @@ class SceneConversions(
                         if (t is CancellationException) throw t
                         fail(next.id, "Conversion failed (${t.javaClass.simpleName}).")
                     } finally {
-                        _state.update { it.copy(running = null) }
+                        // Under the lock: start() and cancel() read and write the state under it, and a
+                        // copy they made before this would put the finished run back (B-L2).
+                        synchronized(lock) { _state.update { it.copy(running = null) } }
                         onRunningChanged(false)
                         onChanged()
                     }
@@ -196,7 +199,8 @@ class SceneConversions(
         synchronized(lock) {
             val s = _state.value
             if (s.running?.request?.id == req.id || s.queued.any { it.id == req.id }) return ConvertStart.ALREADY
-            _state.value = s.copy(queued = s.queued + req, failures = s.failures - req.id)
+            // update {}, not a copy of the value read above: progress updates run outside the lock (B-L2).
+            _state.update { it.copy(queued = it.queued + req, failures = it.failures - req.id) }
         }
         log("Converter: queued ${req.id} at ${req.quality.label}" + if (req.auto) " (after its download)" else "")
         wake.trySend(Unit)
@@ -206,12 +210,13 @@ class SceneConversions(
     /** Cancels a queued or running conversion of [id]; the running one stops at its next check. */
     fun cancel(id: Long) {
         synchronized(lock) {
-            val s = _state.value
-            val running = s.running
-            _state.value = s.copy(
-                queued = s.queued.filter { it.id != id },
-                running = if (running != null && running.request.id == id) running.copy(cancelling = true) else running,
-            )
+            _state.update { s ->
+                val running = s.running
+                s.copy(
+                    queued = s.queued.filter { it.id != id },
+                    running = if (running != null && running.request.id == id) running.copy(cancelling = true) else running,
+                )
+            }
         }
         log("Converter: cancel $id")
     }
@@ -245,7 +250,10 @@ class SceneConversions(
         Result.success(SceneConverter.plan(dir, env.decoder))
     } catch (e: ConvertException) {
         Result.failure(e)
-    } catch (e: Exception) {
+    } catch (e: OutOfMemoryError) {
+        // The quality sheet calls this from a LaunchedEffect: an Error escaping here would end the app (C-M4).
+        Result.failure(ConvertException("Not enough memory to read this scene."))
+    } catch (e: Throwable) {
         Result.failure(ConvertException("The scene can't be read (${e.javaClass.simpleName})."))
     }
 
@@ -328,13 +336,18 @@ class SceneConversions(
         save()
     }
 
+    private val saveLock = Any()
+
     private fun save() {
         val s = store ?: return
-        val v = _state.value
-        try {
-            s.write(ConvertFile(records = v.records.values.sortedBy { it.id }, failures = v.failures.values.sortedBy { it.id }))
-        } catch (e: Exception) {
-            log("Could not save converted.json (${e.javaClass.simpleName})")
+        // State read and file written under one lock: two saves can't land in the wrong order.
+        synchronized(saveLock) {
+            val v = _state.value
+            try {
+                s.write(ConvertFile(records = v.records.values.sortedBy { it.id }, failures = v.failures.values.sortedBy { it.id }))
+            } catch (e: Exception) {
+                log("Could not save converted.json (${e.javaClass.simpleName})")
+            }
         }
     }
 }
