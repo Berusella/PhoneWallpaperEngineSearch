@@ -39,11 +39,17 @@ object LinkSafety {
 
     fun isSteamHost(host: String): Boolean = STEAM_HOSTS.any { host == it || host.endsWith(".$it") }
 
-    /** The host a link label shows, if the label reads like an address ("https://x.com/..", "www.x.com", "x.com/path"). */
+    /**
+     * The host a link label shows, if the label reads like an address: with a scheme
+     * ("https://x.com"), starting with "www.", or a host followed by a path ("x.com/page").
+     * A bare "image.png" or "v1.2" is not an address.
+     */
     fun labelHost(label: String): String? {
         var t = label.trim().lowercase()
         if (t.isEmpty() || t.any { it.isWhitespace() }) return null
+        val schemed = t.startsWith("http://") || t.startsWith("https://")
         t = t.removePrefix("http://").removePrefix("https://")
+        if (!schemed && !t.startsWith("www.") && !t.contains('/')) return null
         val h = t.substringBefore('/').substringBefore('?').substringBefore('#').substringBefore(':').substringAfterLast('@')
         if (!HOST_LIKE.matches(h)) return null
         // "v1.2" or "file.png" are not addresses: the last label must be letters only.
