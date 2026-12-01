@@ -62,7 +62,10 @@ object Favorites {
             if (bd.signum() < 0 || bd.stripTrailingZeros().scale() > 0) return null
             bd.toBigInteger().toString()
         }
-        return s.takeIf { ID.matches(it) && it.toLongOrNull() != null }
+        // Canonical form ("0123" -> "123"), and no id 0: two spellings of one id would otherwise be two
+        // favorites with the same item id, which the Favorites grid uses as its row key (review 1, B-M1).
+        if (!ID.matches(s)) return null
+        return s.toLongOrNull()?.takeIf { it > 0 }?.toString()
     }
 
     /** Anything decoded from JSON -> a clean snapshot, or null when it has no valid id (favSnapshot). */
