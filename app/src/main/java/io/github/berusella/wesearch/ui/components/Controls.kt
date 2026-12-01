@@ -226,10 +226,18 @@ fun SortChip(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, 
 
 /**
  * Active filter chip: included = accent outline and "+", excluded = dashed red outline, "−"
- * and a struck label. Tapping removes it; the × says so.
+ * and a struck label. Tapping removes it; the × says so. Without [sign] (the size limit,
+ * "≤ 250 MB") the label carries its own mark.
  */
 @Composable
-fun ActiveChip(label: String, excluded: Boolean, onRemove: () -> Unit, modifier: Modifier = Modifier, description: String? = null) {
+fun ActiveChip(
+    label: String,
+    excluded: Boolean,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+    description: String? = null,
+    sign: Boolean = true,
+) {
     ChipFace(
         onClick = onRemove,
         modifier = modifier,
@@ -237,11 +245,13 @@ fun ActiveChip(label: String, excluded: Boolean, onRemove: () -> Unit, modifier:
         dashed = excluded,
         description = description ?: ((if (excluded) "Excluded " else "Included ") + label + ". Remove"),
     ) {
-        Text(
-            if (excluded) "−" else "+",
-            style = WeType.body.copy(fontWeight = FontWeight.Bold),
-            color = if (excluded) WeColors.exc else WeColors.accent,
-        )
+        if (sign) {
+            Text(
+                if (excluded) "−" else "+",
+                style = WeType.body.copy(fontWeight = FontWeight.Bold),
+                color = if (excluded) WeColors.exc else WeColors.accent,
+            )
+        }
         Text(
             label,
             style = WeType.body,

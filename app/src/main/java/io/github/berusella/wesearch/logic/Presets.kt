@@ -81,10 +81,11 @@ object Presets {
         return t.substring(0, end).trimEnd()
     }
 
-    /** "2 tags, Popular: This week, "cat"" (filters.js presetSummary). */
+    /** "2 tags, Popular: This week, ≤ 250 MB, "cat"" (filters.js presetSummary plus the size limit). */
     fun summary(s: FilterState): String {
         val n = Filters.countTags(s)
         val parts = mutableListOf(if (n == 1) "1 tag" else "$n tags", Filters.sortLabel(s))
+        s.maxSizeMb?.let { parts += SizeFilter.chipLabel(it) }
         if (s.q.isNotBlank()) parts += "\"" + s.q.trim() + "\""
         return parts.joinToString(", ")
     }

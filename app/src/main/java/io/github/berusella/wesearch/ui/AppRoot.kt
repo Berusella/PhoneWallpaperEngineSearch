@@ -542,6 +542,8 @@ private fun BrowseRoute(
                 vm.setLayout(l)
             },
             onLoadMore = vm::loadMore,
+            onContinue = vm::continueLoading,
+            onClearSizeLimit = vm::clearSizeLimit,
             onRetry = vm::retry,
             onRefresh = vm::refresh,
             onDefaults = vm::resetToDefaults,
@@ -554,6 +556,7 @@ private fun BrowseRoute(
         FilterSheetActions(
             onCycle = vm::onDraftTag,
             onMatch = vm::onDraftMatch,
+            onMaxSize = vm::onDraftMaxSize,
             onShowWebApp = vm::setShowWebApp,
             onClearAll = vm::onDraftClearAll,
             onDefaults = vm::onDraftDefaults,

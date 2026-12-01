@@ -170,6 +170,9 @@ class BrowseViewModel(
 
     fun onRemoveChip(chip: ActiveChips.Chip) = commit(ActiveChips.remove(_filter.value, chip))
 
+    /** "Remove size limit" on the empty and paused states (the chip does the same). */
+    fun clearSizeLimit() = commit(_filter.value.copy(maxSizeMb = null))
+
     /** The bar's (and the empty state's) Clear all: no tags, no search text, default sort. */
     fun clearAll() {
         debounceJob?.cancel()
@@ -236,6 +239,8 @@ class BrowseViewModel(
 
     fun onDraftMatch(match: String) = draftHolder.setMatch(match)
 
+    fun onDraftMaxSize(maxMb: Double?) = draftHolder.setMaxSize(maxMb)
+
     fun onDraftClearAll() = draftHolder.clearAll()
 
     fun onDraftDefaults() = draftHolder.resetToDefaults()
@@ -298,6 +303,9 @@ class BrowseViewModel(
     // ---- results -------------------------------------------------------------------------
 
     fun loadMore() = pager.loadMore()
+
+    /** "Load more" under a size limit: more Steam pages after a load stopped at the size limit's cap. */
+    fun continueLoading() = pager.continueLoading()
 
     fun retry() = pager.retry()
 

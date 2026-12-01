@@ -67,6 +67,7 @@ import io.github.berusella.wesearch.logic.BrowseLayout
 import io.github.berusella.wesearch.logic.FilterState
 import io.github.berusella.wesearch.logic.Filters
 import io.github.berusella.wesearch.logic.QuickToggles
+import io.github.berusella.wesearch.logic.SizeFilter
 import io.github.berusella.wesearch.steam.BrowseResults
 import io.github.berusella.wesearch.steam.LinkState
 import io.github.berusella.wesearch.ui.components.WeButton
@@ -96,6 +97,9 @@ class BrowseActions(
     val onOpenFilters: () -> Unit = {},
     val onLayout: (BrowseLayout) -> Unit = {},
     val onLoadMore: () -> Unit = {},
+    /** "Load more" after a load stopped at the size limit's cap. */
+    val onContinue: () -> Unit = {},
+    val onClearSizeLimit: () -> Unit = {},
     val onRetry: () -> Unit = {},
     val onRefresh: () -> Unit = {},
     val onDefaults: () -> Unit = {},
@@ -113,6 +117,8 @@ private const val PREFETCH_ITEMS = 9
 
 const val BROWSE_GRID_TAG = "browse-grid"
 const val BROWSE_TILE_TAG = "browse-tile"
+const val BROWSE_COUNT_TAG = "browse-count"
+const val KEEP_LOOKING_TAG = "keep-looking"
 
 /**
  * The Browse screen: the bar (search, layout, Filters; sort, Mobile, Portrait, chips) over
@@ -190,8 +196,9 @@ fun BrowseScreen(
                 }
             }
             error != null -> Box(Modifier.padding(top = top)) { FirstLoadError(error, link, actions.onRetry) }
+            results.paused -> Box(Modifier.padding(top = top)) { NothingSmallYet(results, actions) }
             results.loading || results.hasMore -> Box(Modifier.padding(top = top)) { FirstLoad(link, layout) }
-            else -> Box(Modifier.padding(top = top)) { EmptyResults(filter, actions) }
+            else -> Box(Modifier.padding(top = top)) { EmptyResults(filter, results, actions) }
         }
         Column(
             Modifier
@@ -268,7 +275,7 @@ private fun ResultsGrid(
         modifier = Modifier.fillMaxSize().testTag(BROWSE_GRID_TAG),
     ) {
         item(key = "count", span = { GridItemSpan(maxLineSpan) }, contentType = "count") {
-            CountLine(results, link, Modifier.padding(horizontal = if (list) WeSpacing.row else 4.dp))
+            CountLine(results, link, Modifier.padding(horizontal = if (list) WeSpacing.row else 4.dp).testTag(BROWSE_COUNT_TAG))
         }
         items(items, key = { it.id }, contentType = { tileType(layout) }) { item ->
             if (list) {
@@ -301,6 +308,9 @@ private fun ResultsGrid(
             results.loading -> item(key = "loading", span = { GridItemSpan(maxLineSpan) }, contentType = "loading") {
                 SkeletonLine(layout, Modifier.semantics { contentDescription = "Loading more" })
             }
+            results.paused && results.hasMore -> item(key = "paused", span = { GridItemSpan(maxLineSpan) }, contentType = "paused") {
+                KeepLooking(results, actions.onContinue, Modifier.padding(horizontal = if (list) WeSpacing.row else 4.dp))
+            }
             !results.hasMore && !results.restored -> item(key = "end", span = { GridItemSpan(maxLineSpan) }, contentType = "end") {
                 Text(
                     "End of list (${items.size} ${if (items.size == 1) "item" else "items"})",
@@ -312,28 +322,71 @@ private fun ResultsGrid(
     }
 }
 
-/** "1.2M results", plus the connection when it matters. 12 sp, scrolls with the grid. */
+/**
+ * "1.2M results", plus the connection when it matters. 12 sp, scrolls with the grid. With a
+ * size limit Steam's total still counts the larger items, so it says what it counts: "4.8k
+ * match the other filters · 12 larger items hidden" (up to two lines at large text).
+ */
 @Composable
 private fun CountLine(results: BrowseResults, link: LinkState, modifier: Modifier = Modifier) {
+    Text(
+        countText(results, link),
+        style = WeType.captionNum,
+        color = WeColors.text2,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier.fillMaxWidth().padding(top = 6.dp, bottom = 6.dp),
+    )
+}
+
+/** The count line's text (see [CountLine]). */
+fun countText(results: BrowseResults, link: LinkState): String {
     val total = results.total
-    val count = when (total) {
-        null -> ""
-        1L -> "1 result"
+    val limited = results.maxSizeMb != null
+    val count = when {
+        total == null -> ""
+        limited -> RecordLine.compactNumber(total) + (if (total == 1L) " matches" else " match") + " the other filters"
+        total == 1L -> "1 result"
         else -> RecordLine.compactNumber(total) + " results"
     }
+    val hidden = if (limited) SizeFilter.hiddenText(results.hidden) else null
     val status = when {
         link is LinkState.Connecting && (results.restored || results.loading) -> "Connecting to Steam…"
         results.restored && results.refreshing -> "Saved results, checking for new ones…"
         else -> null
     }
-    Text(
-        listOfNotNull(count.ifEmpty { null }, status).joinToString(" · "),
-        style = WeType.captionNum,
-        color = WeColors.text2,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier.fillMaxWidth().padding(top = 6.dp, bottom = 6.dp),
-    )
+    return listOfNotNull(count.ifEmpty { null }, hidden, status).joinToString(" · ")
+}
+
+/** The end of the grid after a load stopped at the size cap: what happened and Load more. */
+@Composable
+private fun KeepLooking(results: BrowseResults, onContinue: () -> Unit, modifier: Modifier = Modifier) {
+    val limit = results.maxSizeMb?.let { SizeFilter.label(it).replace(' ', '\u00A0') } ?: "" // "5 MB" never breaks
+    Row(
+        modifier.fillMaxWidth().padding(vertical = WeSpacing.gutter),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "Most items after these are larger than $limit.",
+            style = WeType.caption, color = WeColors.text2,
+            modifier = Modifier.weight(1f).padding(end = WeSpacing.gutter),
+        )
+        WeButton("Load more", onClick = onContinue, kind = WeButtonKind.QUIET, modifier = Modifier.testTag(KEEP_LOOKING_TAG))
+    }
+}
+
+/** No item under the size limit yet, after a full round of Steam pages: say so and offer the ways on. */
+@Composable
+private fun NothingSmallYet(results: BrowseResults, actions: BrowseActions) {
+    val limit = results.maxSizeMb?.let { SizeFilter.label(it).replace(' ', '\u00A0') } ?: "" // "5 MB" never breaks
+    StateBox(
+        "Nothing up to $limit yet",
+        "The first ${"%,d".format(java.util.Locale.ROOT, results.hidden)} results are all larger. Load more, or change the size limit.",
+    ) {
+        WeButton("Load more", onClick = actions.onContinue, kind = WeButtonKind.PRIMARY, modifier = Modifier.testTag(KEEP_LOOKING_TAG))
+        WeButton("Remove size limit", onClick = actions.onClearSizeLimit, kind = WeButtonKind.FILLED)
+        WeButton("Filters", onClick = actions.onOpenFilters, kind = WeButtonKind.QUIET)
+    }
 }
 
 /** One line of flat placeholders in the shape of the layout's tiles or rows: no shimmer. */
@@ -450,17 +503,30 @@ private fun MoreError(error: String, link: LinkState, onRetry: () -> Unit) {
 
 /**
  * No results. Clear search drops only the text; Clear all removes every tag (the defaults
- * too), the text and a non-default sort; Reset to defaults brings back Scene, Video and
- * Everyone. Buttons that would change nothing are left out.
+ * too), the text, a non-default sort and the size limit; Reset to defaults brings back Scene,
+ * Video and Everyone with any size. Buttons that would change nothing are left out. When the
+ * size limit hid everything, the title and text say so and Remove size limit comes first.
  */
 @Composable
-private fun EmptyResults(filter: FilterState, actions: BrowseActions) {
-    StateBox("No results", "Change the search or the filters, or start again from the defaults.") {
+private fun EmptyResults(filter: FilterState, results: BrowseResults, actions: BrowseActions) {
+    val limit = filter.maxSizeMb
+    val allLarger = limit != null && results.hidden > 0
+    StateBox(
+        if (allLarger) "No results up to ${SizeFilter.label(limit!!).replace(' ', '\u00A0')}" else "No results",
+        if (allLarger) {
+            val n = results.hidden
+            if (n == 1) "The one item that matches the other filters is larger."
+            else "All ${"%,d".format(java.util.Locale.ROOT, n)} items that match the other filters are larger."
+        } else {
+            "Change the search or the filters, or start again from the defaults."
+        },
+    ) {
+        if (limit != null) WeButton("Remove size limit", onClick = actions.onClearSizeLimit, kind = WeButtonKind.FILLED)
         if (filter.q.isNotBlank()) WeButton("Clear search", onClick = actions.onClearSearch, kind = WeButtonKind.FILLED)
-        if (Filters.countTags(filter) > 0 || filter.q.isNotBlank() || !Filters.isDefaultSort(filter)) {
+        if (Filters.countTags(filter) > 0 || filter.q.isNotBlank() || !Filters.isDefaultSort(filter) || limit != null) {
             WeButton("Clear all", onClick = actions.onClearAll, kind = WeButtonKind.FILLED)
         }
-        if (filter.tags != Filters.DEFAULT_STATE.tags || filter.match != "group") {
+        if (filter.tags != Filters.DEFAULT_STATE.tags || filter.match != "group" || limit != null) {
             WeButton("Reset to defaults", onClick = actions.onDefaults, kind = WeButtonKind.FILLED)
         }
         WeButton("Filters", onClick = actions.onOpenFilters, kind = WeButtonKind.QUIET)

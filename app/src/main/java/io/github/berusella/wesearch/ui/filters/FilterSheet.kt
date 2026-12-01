@@ -63,6 +63,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.berusella.wesearch.logic.DEFAULT_GROUPS
@@ -72,9 +73,11 @@ import io.github.berusella.wesearch.logic.Filters
 import io.github.berusella.wesearch.logic.GroupModel
 import io.github.berusella.wesearch.logic.Preset
 import io.github.berusella.wesearch.logic.Presets
+import io.github.berusella.wesearch.logic.SizeFilter
 import io.github.berusella.wesearch.logic.TagRowModel
 import io.github.berusella.wesearch.logic.TagValue
 import io.github.berusella.wesearch.ui.components.PresetChip
+import io.github.berusella.wesearch.ui.components.WeTextField
 import io.github.berusella.wesearch.ui.components.TriState
 import io.github.berusella.wesearch.ui.components.TriStateTagRow
 import io.github.berusella.wesearch.ui.components.WeButton
@@ -90,6 +93,8 @@ import kotlinx.coroutines.launch
 class FilterSheetActions(
     val onCycle: (String) -> Unit = {},
     val onMatch: (String) -> Unit = {},
+    /** File size: at most this many MB, null for Any. */
+    val onMaxSize: (Double?) -> Unit = {},
     val onShowWebApp: (Boolean) -> Unit = {},
     val onClearAll: () -> Unit = {},
     val onDefaults: () -> Unit = {},
@@ -124,6 +129,8 @@ class FilterSheetUiState(query: String = "", expanded: Set<String> = emptySet(),
 const val TAG_FIND_TAG = "tag-find"
 const val SHEET_LIST_TAG = "sheet-list"
 const val FILTER_APPLY_TAG = "filter-apply"
+const val SIZE_CUSTOM_TAG = "size-custom"
+const val SIZE_CLEAR_TAG = "size-clear"
 fun tagRowTag(key: String) = "tag-$key"
 
 /**
@@ -150,6 +157,7 @@ fun FilterSheetHost(
     val wrapped = FilterSheetActions(
         onCycle = actions.onCycle,
         onMatch = actions.onMatch,
+        onMaxSize = actions.onMaxSize,
         onShowWebApp = actions.onShowWebApp,
         onClearAll = actions.onClearAll,
         onDefaults = actions.onDefaults,
@@ -184,7 +192,7 @@ fun FilterSheetHost(
 
 /**
  * The sheet's content: header, sticky "Find a tag", then (scrolling) the help line, the
- * presets quick row, the 9 tag groups, the match mode and preset management; Clear all,
+ * presets quick row, File size, the 9 tag groups, the match mode and preset management; Clear all,
  * Defaults and Apply stay at the bottom. Stateless apart from [ui].
  */
 @Composable
@@ -217,6 +225,7 @@ fun FilterSheetContent(
                         )
                     }
                     if (presets.isNotEmpty()) item(key = "preset-row", contentType = "preset-row") { PresetRow(presets, actions.onApplyPreset) }
+                    item(key = "size", contentType = "size") { SizeSection(draft.maxSizeMb, actions.onMaxSize) }
                 }
                 groups.forEachIndexed { i, g -> groupItems(g, showWebApp, twoColumns, actions, ui, divider = !(searching && i == 0)) }
                 if (searching && groups.isEmpty()) {
@@ -455,6 +464,88 @@ private fun WebAppSwitch(on: Boolean, onChange: (Boolean) -> Unit) {
     }
 }
 
+/**
+ * File size: one field, "Maximum size (MB)"; empty is no limit. Typing drives the draft as it
+ * goes; a wrong entry (0, negative, not a number) keeps the last good value and says why
+ * under the field; × empties it. Clear all and Defaults empty it too. Steam can't filter by
+ * size, so the note says what happens instead.
+ */
+@Composable
+private fun SizeSection(maxMb: Double?, onMaxSize: (Double?) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    val parsed = SizeFilter.parse(text)
+    val shown = when {
+        parsed is SizeFilter.Parsed.Value && parsed.mb == maxMb -> text // the field set the value ("5.0" stays as typed)
+        parsed is SizeFilter.Parsed.Invalid -> text // a wrong entry being corrected (the last good value stays)
+        maxMb != null -> SizeFilter.number(maxMb) // from the committed filter or a preset
+        else -> "" // empty, or an older entry undone by Clear all or Defaults
+    }
+    val problem = (SizeFilter.parse(shown) as? SizeFilter.Parsed.Invalid)?.message
+    Column(Modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = WeSpacing.hairline, color = WeColors.line, modifier = Modifier.padding(top = WeSpacing.row))
+        SectionTitle("File size")
+        Note(
+            "Larger items are left out as results load. Items without a size stay. Empty means no limit.",
+            Modifier.padding(start = WeSpacing.section, end = WeSpacing.section, bottom = WeSpacing.gutter),
+        )
+        SizeField(
+            text = shown,
+            problem = problem,
+            onChange = { t ->
+                val clean = t.filter { it.isDigit() || it == '.' || it == ',' || it == '-' }.take(12)
+                text = clean
+                when (val p = SizeFilter.parse(clean)) {
+                    SizeFilter.Parsed.Empty -> onMaxSize(null)
+                    is SizeFilter.Parsed.Value -> onMaxSize(p.mb)
+                    is SizeFilter.Parsed.Invalid -> Unit
+                }
+            },
+            onClear = {
+                text = ""
+                onMaxSize(null)
+            },
+        )
+    }
+}
+
+/**
+ * "Maximum size (MB)": the design system's field (label above, 44 dp box, 16 sp, number
+ * keyboard) with "MB" after the number and a × that empties it; a wrong entry gets the exc
+ * outline and its message below (WeTextField's error).
+ */
+@Composable
+private fun SizeField(text: String, problem: String?, onChange: (String) -> Unit, onClear: () -> Unit) {
+    val focus = LocalFocusManager.current
+    WeTextField(
+        value = text,
+        onValueChange = onChange,
+        label = "Maximum size (MB)",
+        placeholder = "No limit",
+        error = problem,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done, autoCorrectEnabled = false),
+        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+        tag = SIZE_CUSTOM_TAG,
+        modifier = Modifier.padding(horizontal = WeSpacing.section),
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (text.isNotEmpty()) {
+                    Text("MB", style = WeType.body, color = WeColors.text2, maxLines = 1)
+                    Box(
+                        Modifier
+                            .size(WeSpacing.target)
+                            .clickable(role = Role.Button, onClick = onClear)
+                            .semantics { contentDescription = "Clear maximum size" }
+                            .testTag(SIZE_CLEAR_TAG),
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(WeIcons.close, contentDescription = null, tint = WeColors.text2, modifier = Modifier.size(18.dp)) }
+                } else {
+                    Spacer(Modifier.width(12.dp))
+                }
+            }
+        },
+    )
+}
+
 @Composable
 private fun SectionTitle(text: String) {
     Text(
@@ -507,7 +598,7 @@ private fun PresetSection(presets: List<Preset>, ui: FilterSheetUiState, onApply
         HorizontalDivider(thickness = WeSpacing.hairline, color = WeColors.line, modifier = Modifier.padding(top = WeSpacing.row))
         SectionTitle("Presets")
         if (presets.isEmpty()) {
-            Note("A preset keeps tags, Combine, sort and search text.", Modifier.padding(horizontal = WeSpacing.section))
+            Note("A preset keeps tags, Combine, file size, sort and search text.", Modifier.padding(horizontal = WeSpacing.section))
         }
         for (p in presets) PresetRowItem(p, ui, onApply)
         WeButton(

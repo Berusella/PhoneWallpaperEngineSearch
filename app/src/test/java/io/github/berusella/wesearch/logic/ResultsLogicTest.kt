@@ -46,6 +46,15 @@ class ResultsLogicTest {
     }
 
     @Test
+    fun trimKeepsTheHiddenCountOfTheKeptPages() {
+        val items = (1L..180L).map(::item)
+        // Each Steam page left 7 larger items out; the count runs over all pages so far.
+        val pages = (1..6).map { PageMark(it * 30, "c$it", true, hidden = it * 7) }
+        assertEquals(35, ResultsLogic.trimForCache(items, pages, 150).hidden)
+        assertEquals(42, ResultsLogic.trimForCache(items, pages, 200).hidden)
+    }
+
+    @Test
     fun trimWithoutAFittingBoundaryKeepsNoCursor() {
         val items = (1L..200L).map(::item)
         val t = ResultsLogic.trimForCache(items, listOf(PageMark(200, "c", true)), 150)

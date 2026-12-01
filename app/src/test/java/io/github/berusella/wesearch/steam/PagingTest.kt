@@ -36,6 +36,8 @@ class FakeCatalog(
     val repeatOnPage = mutableMapOf<Int, List<Long>>()
     /** Pages from this index on return no new items (only repeats). */
     var stuckFrom: Int? = null
+    /** File size in bytes per id (the size-limit tests). */
+    var sizeOf: (Long) -> Long = { 1_000_000 }
 
     suspend fun query(q: WorkshopQuery, cursor: String): Page {
         calls += q to cursor
@@ -48,7 +50,7 @@ class FakeCatalog(
         val base = baseFor(q)
         val from = index * q.perPage
         val ids = if (stuckFrom != null && index >= stuckFrom!!) listOf(base + 1) else (from until minOf(total, from + q.perPage)).map { base + 1 + it }
-        val items = (ids + (repeatOnPage[index] ?: emptyList())).map { item(it) }
+        val items = (ids + (repeatOnPage[index] ?: emptyList())).map { item(it).copy(fileSize = sizeOf(it)) }
         val next = if (from + q.perPage < total || stuckFrom != null) "c${index + 1}" else cursor
         return Page.of(total.toLong(), cursor, next, items.size, items)
     }
@@ -299,6 +301,231 @@ class PagingTest {
         advanceUntilIdle()
         assertFalse(t.pager.state.value.restored)
         assertNull(t.pager.state.value.error)
+    }
+
+    // ---- size limit (client-side, Steam can't filter by size) ------------------------------
+    // Under a limit Steam pages hold 100 items (Filters.LIMITED_PER_PAGE); a load fills 30 tiles.
+
+    private val small = def.copy(maxSizeMb = 5.0)
+    private val big = 300_000_000L
+
+    @Test
+    fun allTooBigStopsAtTheCapAndWaitsForLoadMore() = runTest {
+        val s = Setup(this)
+        s.fake.total = 10_000
+        s.fake.sizeOf = { big }
+        s.pager.show(small)
+        advanceUntilIdle()
+        var st = s.pager.state.value
+        // The first page plus five more, then it stops instead of walking the whole catalogue.
+        assertEquals(1 + ResultsPager.MAX_EXTRA_PAGES, s.fake.calls.size)
+        assertEquals(listOf("*", "c1", "c2", "c3", "c4", "c5"), s.fake.calls.map { it.second })
+        assertTrue(s.fake.calls.all { it.first.perPage == Filters.LIMITED_PER_PAGE })
+        assertTrue(st.items.isEmpty())
+        assertEquals(600, st.hidden)
+        assertTrue(st.paused)
+        assertTrue(st.hasMore)
+        assertFalse(st.loading)
+        assertEquals(5.0, st.maxSizeMb)
+        // Scrolling (load-more) doesn't start another round by itself.
+        repeat(3) {
+            s.pager.loadMore()
+            advanceUntilIdle()
+        }
+        assertEquals(6, s.fake.calls.size)
+        // Load more: the next round, from the right cursor.
+        s.pager.continueLoading()
+        advanceUntilIdle()
+        st = s.pager.state.value
+        assertEquals(12, s.fake.calls.size)
+        assertEquals("c6", s.fake.calls[6].second)
+        assertEquals(1200, st.hidden)
+        assertTrue(st.paused)
+    }
+
+    @Test
+    fun fivePercentPassingFillsAPagePerLoadAndCountsHonestly() = runTest {
+        val s = Setup(this)
+        s.fake.total = 100_000
+        s.fake.sizeOf = { id -> if (id % 20 == 0L) 3_000_000 else big } // 5 in every 100
+        s.pager.show(small)
+        advanceUntilIdle()
+        var st = s.pager.state.value
+        // Six pages of 100 give 30 small items: exactly one screen, no pause.
+        assertEquals(6, s.fake.calls.size)
+        assertEquals(30, st.items.size)
+        assertEquals(570, st.hidden)
+        assertFalse(st.paused)
+        assertTrue(st.hasMore)
+        // Every item Steam sent is either on screen or counted as hidden.
+        assertEquals(s.fake.calls.size * 100, st.items.size + st.hidden)
+        s.pager.loadMore()
+        advanceUntilIdle()
+        st = s.pager.state.value
+        assertEquals(12, s.fake.calls.size)
+        assertEquals(60, st.items.size)
+        assertEquals(1140, st.hidden)
+        assertEquals(1200, st.items.size + st.hidden)
+        assertTrue(st.items.all { it.fileSize <= 5_000_000 })
+        assertEquals(st.items.map { it.id }.sorted(), st.items.map { it.id })
+        assertEquals("c11", s.fake.calls.last().second)
+    }
+
+    @Test
+    fun onePercentPassingShowsWhatWasFoundAndPauses() = runTest {
+        val s = Setup(this)
+        s.fake.total = 100_000
+        s.fake.sizeOf = { id -> if ((id - 1000) % 100 == 0L) 1_000_000 else big }
+        s.pager.show(small)
+        advanceUntilIdle()
+        var st = s.pager.state.value
+        assertEquals(6, s.fake.calls.size)
+        assertEquals(listOf(1100L, 1200L, 1300L, 1400L, 1500L, 1600L), st.items.map { it.id })
+        assertEquals(594, st.hidden)
+        assertTrue(st.paused)
+        s.pager.loadMore()
+        advanceUntilIdle()
+        assertEquals(6, s.fake.calls.size)
+        s.pager.continueLoading()
+        advanceUntilIdle()
+        st = s.pager.state.value
+        assertEquals(12, s.fake.calls.size)
+        assertEquals(12, st.items.size)
+        assertEquals(1188, st.hidden)
+        assertTrue(st.paused)
+    }
+
+    @Test
+    fun mixedSizesNeedOnlyTheFirstPage() = runTest {
+        val s = Setup(this)
+        s.fake.total = 1_000
+        s.fake.sizeOf = { id -> if (id % 3 == 0L) 2_000_000 else big }
+        s.pager.show(small)
+        advanceUntilIdle()
+        var st = s.pager.state.value
+        assertEquals(1, s.fake.calls.size)
+        assertEquals(33, st.items.size)
+        assertEquals(67, st.hidden)
+        s.pager.loadMore()
+        advanceUntilIdle()
+        st = s.pager.state.value
+        assertEquals(2, s.fake.calls.size)
+        assertEquals(67, st.items.size)
+        assertEquals(133, st.hidden)
+        assertEquals(st.items.map { it.id }.distinct(), st.items.map { it.id })
+    }
+
+    @Test
+    fun unknownSizesAndSizesAtTheLimitStay() = runTest {
+        val s = Setup(this)
+        s.fake.sizeOf = { id -> if (id % 2 == 0L) 0 else 5_000_000 } // unknown, or exactly at the limit
+        s.pager.show(small)
+        advanceUntilIdle()
+        val st = s.pager.state.value
+        assertEquals(1, s.fake.calls.size)
+        assertEquals(100, st.items.size)
+        assertEquals(0, st.hidden)
+        assertFalse(st.paused)
+    }
+
+    @Test
+    fun decimalLimit() = runTest {
+        val s = Setup(this)
+        s.fake.sizeOf = { id -> if (id % 2 == 0L) 500_000 else 500_001 }
+        s.pager.show(def.copy(maxSizeMb = 0.5))
+        advanceUntilIdle()
+        val st = s.pager.state.value
+        assertEquals(50, st.items.size)
+        assertEquals(50, st.hidden)
+    }
+
+    @Test
+    fun endOfTheCatalogueWithEverythingTooBigIsTheEnd() = runTest {
+        val s = Setup(this)
+        s.fake.total = 150
+        s.fake.sizeOf = { big }
+        s.pager.show(small)
+        advanceUntilIdle()
+        val st = s.pager.state.value
+        assertEquals(2, s.fake.calls.size)
+        assertTrue(st.items.isEmpty())
+        assertEquals(150, st.hidden)
+        assertFalse(st.hasMore)
+        assertFalse(st.paused)
+    }
+
+    @Test
+    fun aRepeatedLargeItemIsCountedOnce() = runTest {
+        val s = Setup(this)
+        s.fake.total = 1_000
+        s.fake.sizeOf = { id -> if (id <= 1080) big else 1_000_000 }
+        s.fake.repeatOnPage[1] = listOf(1001L, 1002L, 1140L)
+        s.pager.show(small)
+        advanceUntilIdle()
+        // Page 1 shows 20 (80 too big), so the same load takes page 2, which repeats two of them.
+        val st = s.pager.state.value
+        assertEquals(2, s.fake.calls.size)
+        assertEquals(80, st.hidden)
+        assertEquals(120, st.items.size)
+        assertEquals(st.items.map { it.id }.distinct(), st.items.map { it.id })
+    }
+
+    @Test
+    fun changingTheLimitReusesSteamPagesAndTheCacheKeepsTheLimit() = runTest {
+        val s = Setup(this)
+        s.fake.total = 1_000
+        s.fake.sizeOf = { id -> if (id % 2 == 0L) 2_000_000 else 20_000_000 }
+        s.pager.show(def)
+        advanceUntilIdle()
+        assertEquals(30, s.pager.state.value.items.size)
+        assertEquals(1, s.repo.requests)
+        s.pager.show(small)
+        advanceUntilIdle()
+        assertEquals(2, s.repo.requests)
+        var st = s.pager.state.value
+        assertEquals(Filters.queryKey(small), st.key)
+        assertEquals(50, st.items.size)
+        assertEquals(50, st.hidden)
+        // Another limit on the same search: the same Steam pages, from the memory cache.
+        s.pager.show(def.copy(maxSizeMb = 25.0))
+        advanceUntilIdle()
+        assertEquals(2, s.repo.requests)
+        assertEquals(100, s.pager.state.value.items.size)
+        assertEquals(0, s.pager.state.value.hidden)
+        s.pager.show(small)
+        advanceUntilIdle()
+        // The disk cache carries the limit's key and the hidden count; another limit doesn't match it.
+        val snap = s.pager.snapshot(0, 1)!!
+        assertEquals(50, snap.hidden)
+        assertEquals("c1", snap.cursor)
+        val t = Setup(this, s.fake)
+        assertFalse(t.pager.restore(snap, def))
+        assertFalse(t.pager.restore(snap, def.copy(maxSizeMb = 6.0)))
+        assertTrue(t.pager.restore(snap, small))
+        st = t.pager.state.value
+        assertEquals(50, st.hidden)
+        assertEquals(5.0, st.maxSizeMb)
+        // Scrolling on continues from the saved cursor, still under the limit.
+        t.pager.loadMore()
+        advanceUntilIdle()
+        st = t.pager.state.value
+        assertEquals(100, st.items.size)
+        assertEquals("c1", s.fake.calls.last().second)
+        assertTrue(st.items.all { it.fileSize <= 5_000_000 })
+    }
+
+    @Test
+    fun pullToRefreshAppliesTheLimit() = runTest {
+        val s = Setup(this)
+        s.fake.sizeOf = { id -> if (id % 2 == 0L) 2_000_000 else big }
+        s.pager.show(small)
+        advanceUntilIdle()
+        s.pager.refresh()
+        advanceUntilIdle()
+        val st = s.pager.state.value
+        assertEquals(50, st.items.size)
+        assertEquals(50, st.hidden)
+        assertTrue(st.items.all { it.fileSize <= 5_000_000 })
     }
 
     @Test

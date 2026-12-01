@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -30,6 +31,7 @@ import io.github.berusella.wesearch.ui.filters.FilterSheetUiState
 import io.github.berusella.wesearch.ui.filters.PresetDialog
 import io.github.berusella.wesearch.ui.filters.PresetDialogContent
 import io.github.berusella.wesearch.ui.filters.SHEET_LIST_TAG
+import io.github.berusella.wesearch.ui.filters.SIZE_CUSTOM_TAG
 import io.github.berusella.wesearch.ui.theme.WeColors
 import io.github.berusella.wesearch.ui.theme.WeTheme
 import org.junit.Rule
@@ -80,6 +82,7 @@ class FilterSheetScreenshotTest {
         fontScale: Float = 1f,
         scrollToKey: String? = null,
         dialog: Boolean = false,
+        typeSize: String? = null,
     ) {
         compose.setContent {
             val base = LocalDensity.current
@@ -102,6 +105,7 @@ class FilterSheetScreenshotTest {
             }
         }
         if (scrollToKey != null) compose.onNodeWithTag(SHEET_LIST_TAG).performScrollToKey(scrollToKey)
+        if (typeSize != null) compose.onNodeWithTag(SIZE_CUSTOM_TAG).performTextReplacement(typeSize)
         compose.waitForIdle()
         compose.onNodeWithTag(SHOT).captureRoboImage("build/outputs/roborazzi/$name.png")
     }
@@ -159,6 +163,29 @@ class FilterSheetScreenshotTest {
     @Test
     @Config(qualifiers = W360)
     fun top360LargeText() = capture("38_sheet_top_360_font130", draft = mixed, fontScale = 1.3f, scrollToKey = "head-Resolution")
+
+    @Test
+    @Config(qualifiers = W360)
+    fun sizeSection360() = capture("26_sheet_size_5mb_360", draft = def.copy(maxSizeMb = 5.0), scrollToKey = "size")
+
+    @Test
+    @Config(qualifiers = W360)
+    fun sizeDecimal360LargeText() = capture(
+        "27_sheet_size_half_mb_360_font130",
+        draft = def.copy(maxSizeMb = 0.5), fontScale = 1.3f, scrollToKey = "size",
+    )
+
+    @Test
+    @Config(qualifiers = W360)
+    fun sizeNoLimitWithPresets360() = capture(
+        "28_sheet_size_none_presets_360",
+        presets = SheetFixtures.presets + Preset("p4", "Small phone wallpapers", def.copy(maxSizeMb = 5.0)),
+    )
+
+    /** A zero typed into the field: the exc outline and the message under it. */
+    @Test
+    @Config(qualifiers = W360)
+    fun sizeInvalid360() = capture("29_sheet_size_invalid_360", scrollToKey = "size", typeSize = "0")
 
     @Test
     @Config(qualifiers = W411)

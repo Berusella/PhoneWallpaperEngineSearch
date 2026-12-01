@@ -137,6 +137,51 @@ class BrowseStoresTest {
         assertEquals(emptyList<Preset>(), PresetStore(f).load())
     }
 
+    // ---- the size limit (maxSizeMb) -----------------------------------------------------------
+
+    @Test
+    fun sizeLimitRoundTripsAndOldFilesMeanAny() {
+        val f = file("filters.json")
+        FilterStore(f).save(def.copy(maxSizeMb = 2.5))
+        assertTrue(f.readText().contains("\"maxSizeMb\":2.5"))
+        assertEquals(2.5, FilterStore(f).load()!!.maxSizeMb)
+        // A whole number written by hand (or by an older build) reads too.
+        file("filters.json", """{"v":1,"state":{"maxSizeMb":5}}""")
+        assertEquals(5.0, FilterStore(f).load()!!.maxSizeMb)
+        // No limit is not written at all, so the file keeps the web app's shape.
+        FilterStore(f).save(def)
+        assertFalse(f.readText().contains("maxSizeMb"))
+        // Files from before the size filter (versioned or the web app's bare shape): no limit.
+        file("filters.json", """{"v":1,"state":{"tags":{"Genre:Anime":"exc"}}}""")
+        assertNull(FilterStore(f).load()!!.maxSizeMb)
+        file("filters.json", """{"q":"rain","tags":{"Type:Video":"inc"}}""")
+        assertNull(FilterStore(f).load()!!.maxSizeMb)
+        // Out of range: no limit, the rest of the filter stays.
+        file("filters.json", """{"v":1,"state":{"q":"x","maxSizeMb":0}}""")
+        assertEquals("x", FilterStore(f).load()!!.q)
+        assertNull(FilterStore(f).load()!!.maxSizeMb)
+        file("filters.json", """{"v":1,"state":{"maxSizeMb":-5}}""")
+        assertNull(FilterStore(f).load()!!.maxSizeMb)
+    }
+
+    @Test
+    fun presetsKeepTheSizeLimitAndTheWebAppsPresetsStillLoad() {
+        val f = file("presets.json")
+        val list = listOf(
+            Preset("a", "Small phone", Filters.setTag(def, "Genre:Anime", EXC).copy(maxSizeMb = 5.0)),
+            Preset("b", "Half a megabyte", def.copy(maxSizeMb = 0.5)),
+            Preset("c", "No limit", def),
+        )
+        PresetStore(f).save(list)
+        assertTrue(f.readText().startsWith("["))
+        assertEquals(list, PresetStore(f).load())
+        // The web app's array (no maxSizeMb anywhere) loads without a limit.
+        file("presets.json", """[{"id":"w1","name":"Web","state":{"q":"","sort":"top","days":"7","match":"group","tags":{"Genre:Anime":"inc"},"prev":{}}}]""")
+        val web = PresetStore(f).load()
+        assertEquals(listOf("Web"), web.map { it.name })
+        assertNull(web[0].state.maxSizeMb)
+    }
+
     // ---- settings.json ---------------------------------------------------------------------
 
     @Test
