@@ -94,12 +94,18 @@ class BrowseViewModel(
             _filter.value = saved
             _search.value = saved.q
         }
+        val startFilter = _filter.value
         viewModelScope.launch {
             val cache = catalog.loadResults()
-            val f = saved
-                ?: (stores?.filters?.fromLegacy(cache?.filter) ?: cache?.filter?.let { Filters.sanitizeState(Filters.migrateSavedState(it), DEFAULT_GROUPS) })
+            // A change the user committed while the cache was read wins (review D-L6): it is
+            // already on screen and in filters.json, so nothing here may set the filter back.
+            val changed = _filter.value != startFilter
+            val f = when {
+                changed || saved != null -> _filter.value
+                else -> (stores?.filters?.fromLegacy(cache?.filter) ?: cache?.filter?.let { Filters.sanitizeState(Filters.migrateSavedState(it), DEFAULT_GROUPS) })
                     ?.also { persistFilter(it) } // carried over from the stage 2 results cache
-                ?: Filters.DEFAULT_STATE
+                    ?: Filters.DEFAULT_STATE
+            }
             if (f != _filter.value) {
                 _filter.value = f
                 _search.value = f.q
