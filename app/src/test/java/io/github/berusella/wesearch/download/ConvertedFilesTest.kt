@@ -36,6 +36,7 @@ class ConvertedFilesTest {
         File(item, "project.json").writeText("{\"title\":\"Night\",\"type\":\"scene\"}")
         File(item, "scene.pkg").writeText("x")
         File(root, "6").mkdirs()
+        File(root, "6/project.json").writeText("{\"title\":\"Six\",\"type\":\"scene\"}") // listed only with a sign of a download (B-L5)
         val out = tmp.newFolder("WE-Mpkg")
         File(out, "5 - Old.mpkg").apply { writeText("old"); setLastModified(1_000_000) }
         File(out, "5 - Night.mpkg").apply { writeText("new"); setLastModified(2_000_000) }
