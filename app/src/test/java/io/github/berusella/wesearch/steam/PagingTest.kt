@@ -556,11 +556,13 @@ class PagingTest {
         s.pager.show(small)
         advanceUntilIdle()
         assertEquals(100, s.pager.state.value.items.size)
+        s.now += CatalogRepository.SEARCH_TTL_MS + 1 // every page from Steam again
         val before = s.fake.calls.size
         s.pager.refresh()
         advanceUntilIdle()
         val st = s.pager.state.value
         assertEquals(listOf("*", "c1"), s.fake.calls.drop(before).map { it.second })
+        assertEquals((1101L..1200L).toList(), st.items.map { it.id })
         assertEquals(100, st.items.size)
         assertEquals(100, st.hidden)
         assertFalse(st.loading)
@@ -576,6 +578,7 @@ class PagingTest {
         s.fake.sizeOf = { big }
         s.pager.show(small)
         advanceUntilIdle()
+        s.now += CatalogRepository.SEARCH_TTL_MS + 1 // every page from Steam again
         val before = s.fake.calls.size
         s.pager.refresh()
         advanceUntilIdle()

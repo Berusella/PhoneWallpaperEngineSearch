@@ -98,22 +98,23 @@ object BbRender {
         return out
     }
 
+    /** Every block and list item takes one unit of [budget]; a container takes its unit before its children. */
     private fun blocks(nodes: List<BbNode>, onOpenUrl: (url: String, label: String) -> Unit, budget: Budget): MutableList<BbBlock> {
-        // Each single block added here takes one unit; lists from a recursive call arrive through
-        // addAll, which bypasses add, because their blocks were counted inside that call.
-        val out = object : ArrayList<BbBlock>() {
-            override fun add(element: BbBlock): Boolean = if (budget.take()) super.add(element) else false
+        val out = ArrayList<BbBlock>()
+        fun leaf(b: BbBlock) {
+            if (budget.take()) out += b
         }
         val inline = mutableListOf<BbNode>()
         fun flush() {
             val trimmed = inline.dropWhile { it == BbNode.Break }.dropLastWhile { it == BbNode.Break }
             if (trimmed.isNotEmpty()) {
                 val text = inlineText(trimmed, onOpenUrl)
-                if (text.text.isNotBlank()) out += BbBlock.Para(text)
+                if (text.text.isNotBlank()) leaf(BbBlock.Para(text))
             }
             inline.clear()
         }
         for (n in nodes) {
+            if (budget.cut) break
             when (n) {
                 is BbNode.Text, BbNode.Break -> inline += n
                 is BbNode.Span, is BbNode.Link -> if (hasBlock(n)) {
@@ -125,10 +126,11 @@ object BbRender {
                 is BbNode.Heading -> {
                     flush()
                     val t = inlineText(n.children, onOpenUrl)
-                    if (t.text.isNotBlank()) out += BbBlock.Heading(n.level, t)
+                    if (t.text.isNotBlank()) leaf(BbBlock.Heading(n.level, t))
                 }
                 is BbNode.ListBlock -> {
                     flush()
+                    if (!budget.take()) break
                     val items = mutableListOf<BbBlock.ListBlock.Item>()
                     for (c in n.children) {
                         if (!budget.take()) break
@@ -143,23 +145,26 @@ object BbRender {
                 }
                 is BbNode.ListItem -> {
                     flush()
+                    if (!budget.take()) break
                     out += BbBlock.ListBlock(false, listOf(BbBlock.ListBlock.Item(true, blocks(n.children, onOpenUrl, budget))))
                 }
                 is BbNode.Quote -> {
                     flush()
+                    if (!budget.take()) break
                     out += BbBlock.Quote(blocks(n.children, onOpenUrl, budget))
                 }
                 is BbNode.Spoiler -> {
                     flush()
+                    if (!budget.take()) break
                     out += BbBlock.Spoiler(blocks(n.children, onOpenUrl, budget))
                 }
                 is BbNode.Code -> {
                     flush()
-                    if (n.text.isNotBlank()) out += BbBlock.Code(n.text)
+                    if (n.text.isNotBlank()) leaf(BbBlock.Code(n.text))
                 }
                 BbNode.Rule -> {
                     flush()
-                    out += BbBlock.Rule
+                    leaf(BbBlock.Rule)
                 }
             }
         }
