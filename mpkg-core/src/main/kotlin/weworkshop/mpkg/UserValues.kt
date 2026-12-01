@@ -31,12 +31,26 @@ import java.math.RoundingMode
  * boolean are left alone.
  */
 object UserValues {
-    class Result(val bytes: ByteArray, val changes: List<String>) {
+    /** [problem]: why nothing was written although both files were read (an error while baking), else null. */
+    class Result(val bytes: ByteArray, val changes: List<String>, val problem: String? = null) {
         val changed: Boolean get() = changes.isNotEmpty()
     }
 
-    /** Unchanged [scene] (same array) when nothing differs or either file can't be read. */
-    fun bake(scene: ByteArray, projectJson: ByteArray): Result {
+    /**
+     * Unchanged [scene] (same array) when nothing differs or either file can't be read; also when
+     * anything goes wrong while baking (then with [Result.problem]): the scene keeps its own values.
+     */
+    fun bake(scene: ByteArray, projectJson: ByteArray): Result = try {
+        bakeOrThrow(scene, projectJson)
+    } catch (e: Exception) {
+        Result(scene, emptyList(), e.javaClass.simpleName)
+    } catch (e: OutOfMemoryError) {
+        Result(scene, emptyList(), "not enough memory")
+    } catch (e: StackOverflowError) {
+        Result(scene, emptyList(), "nested too deeply")
+    }
+
+    private fun bakeOrThrow(scene: ByteArray, projectJson: ByteArray): Result {
         val props = properties(projectJson) ?: return Result(scene, emptyList())
         if (props.isEmpty()) return Result(scene, emptyList())
         val text = String(scene, Charsets.UTF_8)
@@ -112,21 +126,38 @@ object UserValues {
 
     /** How a combo value compares with a condition: "1" and 1 both read "1". */
     private fun conditionText(v: Any?): String = when (v) {
-        is MiniJson.Num -> BigDecimal(v.text).let { if (it.signum() == 0) "0" else it.stripTrailingZeros().toPlainString() }
+        is MiniJson.Num -> BigDecimal(v.text).let {
+            if (it.signum() == 0) return "0"
+            val s = it.stripTrailingZeros()
+            // 1e999999999 would print a billion digits: such a number is compared as written.
+            if (s.scale() < -64 || s.scale() > 64) v.text else s.toPlainString()
+        }
         else -> v.toString()
     }
 
-    /** bake's scene_value(). */
+    /**
+     * bake's scene_value(), writing only a value of the kind scene.json already holds there: text
+     * for text, a boolean for a boolean, a number for a number. Null: leave the value alone.
+     */
     private fun sceneValue(v: Py, old: Py): Py? {
         if (old is Py.Str && v is Py.Str) {
-            // bake formats every pair of strings as a colour when it can; here only colours ("r g b").
-            if (old.s.trim().split(Regex("\\s+")).size < 2) return v
-            return colour(v.s)?.let { Py.Str(it) } ?: v
+            // The 5-decimal form only for a colour: scene.json's value is 2 to 4 numbers and the new one has as many.
+            val n = numberCount(old.s)
+            if (n in 2..4 && numberCount(v.s) == n) return colour(v.s)?.let { Py.Str(it) } ?: v
+            return v
         }
-        if (old is Py.Bool || v is Py.Bool) return Py.Bool(Py.truth(v))
-        // A string where scene.json has a number, or the other way round: left alone.
-        if ((old is Py.Str) != (v is Py.Str)) return null
+        if (old is Py.Bool) return Py.Bool(Py.truth(v))
+        // A boolean into a number slot, or text where scene.json has a number (or the reverse): left alone.
+        if (v is Py.Bool || (old is Py.Str) != (v is Py.Str)) return null
+        // A number JSON can't hold (1e999 reads as infinity): left alone.
+        if (v is Py.Real && (v.v.isNaN() || v.v.isInfinite())) return null
         return v
+    }
+
+    /** How many plain numbers [s] holds when it is nothing but numbers separated by spaces, else 0. */
+    private fun numberCount(s: String): Int {
+        val parts = s.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return if (parts.isNotEmpty() && parts.all { PY_FLOAT.matches(it) }) parts.size else 0
     }
 
     private val PY_FLOAT = Regex("[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?")

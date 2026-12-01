@@ -160,6 +160,58 @@ class UserValuesTest {
         assertEquals("{\"a\":{\"user\":\"on\",\"value\":false},\"b\":{\"user\":\"text\",\"value\":false}}", String(bake(scene, project).bytes, Charsets.UTF_8))
     }
 
+    // C-L5: only values of the kind scene.json holds, never a token that isn't JSON.
+    @Test
+    fun textIsNotTurnedIntoAColour() {
+        val project = "{\"general\":{\"properties\":{\"t\":{\"value\":\"2025\"},\"u\":{\"value\":\"12 30\"},\"c\":{\"value\":\"0 1 0.5\"},\"d\":{\"value\":\"0 1\"}}}}"
+        val scene = "{\"a\":{\"user\":\"t\",\"value\":\"Hello World\"},\"b\":{\"user\":\"u\",\"value\":\"New York City\"}," +
+            "\"c\":{\"user\":\"c\",\"value\":\"1 0 0\"},\"d\":{\"user\":\"d\",\"value\":\"1 0 0\"}}"
+        assertEquals(
+            "{\"a\":{\"user\":\"t\",\"value\":\"2025\"},\"b\":{\"user\":\"u\",\"value\":\"12 30\"}," +
+                "\"c\":{\"user\":\"c\",\"value\":\"0.00000 1.00000 0.50000\"},\"d\":{\"user\":\"d\",\"value\":\"0 1\"}}",
+            String(bake(scene, project).bytes, Charsets.UTF_8),
+        )
+    }
+
+    @Test
+    fun aBooleanIsNotWrittenIntoANumber() {
+        val project = "{\"general\":{\"properties\":{\"on\":{\"value\":false}}}}"
+        val scene = "{\"alpha\":{\"user\":\"on\",\"value\":0.5}}"
+        val r = bake(scene, project)
+        assertEquals(scene, String(r.bytes, Charsets.UTF_8))
+        assertEquals(0, r.changes.size)
+    }
+
+    @Test
+    fun infinityIsNeverWritten() {
+        val project = "{\"general\":{\"properties\":{\"x\":{\"value\":1e999}}}}"
+        val scene = "{\"s\":{\"user\":\"x\",\"value\":0.5}}"
+        assertEquals(scene, String(bake(scene, project).bytes, Charsets.UTF_8))
+    }
+
+    // C-L4: a failure while baking leaves the scene as it was, with a reason.
+    @Test
+    fun hugeConditionNumbersDontThrow() {
+        for (cond in listOf("1e999999999", "1e2147483648", "-1e-999999999")) {
+            val project = "{\"general\":{\"properties\":{\"mode\":{\"value\":$cond}}}}"
+            val scene = "{\"v\":{\"user\":{\"condition\":\"1\",\"name\":\"mode\"},\"value\":true}," +
+                "\"w\":{\"user\":{\"condition\":$cond,\"name\":\"mode\"},\"value\":false}}"
+            val r = bake(scene, project) // must return, not throw
+            assertTrue(String(r.bytes, Charsets.UTF_8).startsWith("{\"v\""))
+        }
+    }
+
+    @Test
+    fun aProblemWhileBakingKeepsTheScene() {
+        // A number BigDecimal can't read (an exponent past Int) inside a condition.
+        val project = "{\"general\":{\"properties\":{\"mode\":{\"value\":1e9999999999}}}}"
+        val scene = "{\"v\":{\"user\":{\"condition\":\"1\",\"name\":\"mode\"},\"value\":true}}".toByteArray()
+        val r = UserValues.bake(scene, project.toByteArray())
+        assertSame(scene, r.bytes)
+        assertEquals(0, r.changes.size)
+        assertTrue(r.problem != null)
+    }
+
     @Test
     fun pythonNumberForms() {
         val r = UserValues.Py.Companion
