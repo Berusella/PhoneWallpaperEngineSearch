@@ -129,6 +129,7 @@ fun PreviewPager(
                 page = page,
                 playing = playing == page,
                 description = "Preview ${page + 1} of ${urls.size}",
+                motionKnown = motion[urls[page]].let { it != null && it != PreviewMotion.UNKNOWN },
                 onMotion = { motion[urls[page]] = it },
                 onPlaying = { ready = true },
                 modifier = if (animated) {
@@ -190,6 +191,7 @@ private fun PreviewImage(
     page: Int,
     playing: Boolean,
     description: String,
+    motionKnown: Boolean,
     onMotion: (PreviewMotion) -> Unit,
     onPlaying: () -> Unit,
     modifier: Modifier = Modifier,
@@ -211,7 +213,10 @@ private fun PreviewImage(
             onSuccess = {
                 failed = false
                 // UNKNOWN (no cached file to read) never overrides an answer already known.
-                scope.launch { motionInCache(context, src, page).takeIf { it != PreviewMotion.UNKNOWN }?.let(onMotion) }
+                // onSuccess fires again whenever the page re-enters composition: read the file once.
+                if (!motionKnown) {
+                    scope.launch { motionInCache(context, src, page).takeIf { it != PreviewMotion.UNKNOWN }?.let(onMotion) }
+                }
             },
             onError = { failed = true },
             modifier = Modifier.fillMaxSize(),
@@ -269,18 +274,29 @@ object PreviewRequests {
 
 /**
  * Reads the cached file behind [key] (Coil's disk cache) and decides from its bytes whether it
- * is an animation. A GIF counts only with two or more frames. Logged once per page, with the
- * real type and frame count, so Copy log shows why a Play control did or did not appear.
+ * is an animation. A GIF counts only with two or more frames. Reads the first 32 bytes, and for
+ * a GIF streams its blocks up to the second frame. Logged once per page (the caller skips pages
+ * whose answer is known), so Copy log shows why a Play control did or did not appear.
  */
 private suspend fun motionInCache(context: Context, key: String, page: Int): PreviewMotion = withContext(Dispatchers.IO) {
     try {
         val cache = SingletonImageLoader.get(context).diskCache ?: return@withContext PreviewMotion.UNKNOWN
         cache.openSnapshot(key)?.use { snap ->
-            val bytes = cache.fileSystem.source(snap.data).buffer().use { it.readByteArray() }
-            val head = bytes.copyOf(minOf(bytes.size, ImageKind.HEADER_BYTES))
-            val frames = if (bytes.size >= 6 && bytes[0] == 'G'.code.toByte()) ImageKind.gifFrames(bytes, max = 10_000) else null
+            val fs = cache.fileSystem
+            val size = fs.metadataOrNull(snap.data)?.size ?: -1L
+            // The header only; a GIF's blocks are then walked on a stream up to its second frame.
+            val head = fs.source(snap.data).buffer().use { s ->
+                s.request(ImageKind.HEADER_BYTES.toLong())
+                s.readByteArray(minOf(s.buffer.size, ImageKind.HEADER_BYTES.toLong()))
+            }
+            val frames = if (head.size >= 6 && head[0] == 'G'.code.toByte()) {
+                fs.source(snap.data).buffer().use { ImageKind.gifFrames(it.inputStream(), max = 2) }
+            } else {
+                null
+            }
             val kind = ImageKind.sniff(head, frames)
-            AppLog.i("Preview ${page + 1}: ${kind.name.lowercase().replace('_', ' ')}" + (frames?.let { ", $it frames" } ?: "") + ", ${bytes.size / 1024} KB")
+            val frameText = frames?.let { if (it >= 2) ", 2 or more frames" else ", $it frame" } ?: ""
+            AppLog.i("Preview ${page + 1}: ${kind.name.lowercase().replace('_', ' ')}$frameText" + (if (size >= 0) ", ${size / 1024} KB" else ""))
             if (kind.animated) PreviewMotion.ANIMATED else PreviewMotion.STILL
         } ?: PreviewMotion.UNKNOWN
     } catch (e: Exception) {

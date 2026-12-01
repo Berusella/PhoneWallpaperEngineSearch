@@ -81,5 +81,63 @@ enum class ImageKind(val animated: Boolean) {
             }
             return frames
         }
+
+        /**
+         * [gifFrames] on a stream, without holding the file: block data is skipped, so a
+         * many-MB GIF costs a few KB of memory. Stops at [max] frames (2 decide "animated").
+         */
+        fun gifFrames(input: java.io.InputStream, max: Int = 2): Int {
+            fun u(): Int = input.read()
+            fun skip(n: Long): Boolean {
+                var left = n
+                while (left > 0) {
+                    val k = input.skip(left)
+                    if (k > 0) {
+                        left -= k
+                    } else {
+                        if (input.read() < 0) return false
+                        left--
+                    }
+                }
+                return true
+            }
+            val head = ByteArray(13)
+            var got = 0
+            while (got < 13) {
+                val k = input.read(head, got, 13 - got)
+                if (k < 0) return 0
+                got += k
+            }
+            if (!(head[0] == 'G'.code.toByte() && head[1] == 'I'.code.toByte() && head[2] == 'F'.code.toByte())) return 0
+            val flags = head[10].toInt() and 0xFF
+            if (flags and 0x80 != 0 && !skip(3L * (2 shl (flags and 7)))) return 0
+            var frames = 0
+            fun skipSubBlocks(): Boolean {
+                while (true) {
+                    val n = u()
+                    if (n < 0) return false
+                    if (n == 0) return true
+                    if (!skip(n.toLong())) return false
+                }
+            }
+            while (true) {
+                when (u()) {
+                    0x21 -> { // extension: label, then sub-blocks
+                        if (u() < 0 || !skipSubBlocks()) return frames
+                    }
+                    0x2C -> { // image descriptor
+                        frames++
+                        if (frames >= max) return frames
+                        if (!skip(8)) return frames
+                        val f = u()
+                        if (f < 0) return frames
+                        if (f and 0x80 != 0 && !skip(3L * (2 shl (f and 7)))) return frames
+                        if (u() < 0) return frames // LZW minimum code size
+                        if (!skipSubBlocks()) return frames
+                    }
+                    else -> return frames // 0x3B trailer, end of data, or damage
+                }
+            }
+        }
     }
 }
