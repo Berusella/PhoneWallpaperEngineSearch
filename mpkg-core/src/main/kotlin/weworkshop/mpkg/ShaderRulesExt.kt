@@ -77,8 +77,9 @@ object SampleKeywordRule : ShaderRule {
  * The stock light-rays effect (effects/godrays_cast.frag) declares `const int sampleCount` and
  * then uses it in float arithmetic (`sampleCount - 1` into a const float, `i / sampleDrop`,
  * `30 / 50.0`): compile errors without implicit int -> float. Port of WallHub2.0
- * WorkshopConverter.kt (MIT): the count and the loop variable become floats; the replacements are
- * literal, so other shaders are not touched.
+ * WorkshopConverter.kt (MIT): the count and the loop variable become floats. The rule runs only
+ * when the count, the drop and the loop lines are all there (the stock shader); a shader with
+ * just a `const int sampleCount` is valid and is not touched.
  */
 object GodraysSamplesRule : ShaderRule {
     override val name = "godrays-samples"
@@ -88,6 +89,13 @@ object GodraysSamplesRule : ShaderRule {
     private val DIVS = listOf("50.0", "4.0", "8.0", "15.0").map { it to Pattern.compile(Pattern.quote("30 / $it")) }
 
     override fun apply(text: String): Pair<String, Int> {
+        val mask = GlslText.commentMask(text)
+        fun inCode(p: Pattern): Boolean {
+            val m = p.matcher(text)
+            while (m.find()) if (!mask[m.start()]) return true
+            return false
+        }
+        if (!inCode(COUNT) || !inCode(DROP) || !inCode(LOOP)) return text to 0
         var t = text
         var n = 0
         fun step(r: Pair<String, Int>) {
