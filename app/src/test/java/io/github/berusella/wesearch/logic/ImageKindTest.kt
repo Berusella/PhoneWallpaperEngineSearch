@@ -91,4 +91,43 @@ class ImageKindTest {
         assertFalse(DetailText.saysStillPreview("Web"))
         assertFalse(DetailText.saysStillPreview(null))
     }
+
+    // ---- review D-L5: the detail screen streams a GIF instead of reading it whole ------------
+
+    private fun stream(b: ByteArray) = java.io.ByteArrayInputStream(b)
+
+    @Test
+    fun streamedGifFramesMatchTheWholeFileWalk() {
+        for (n in listOf(1, 2, 3, 5)) {
+            assertEquals("frames $n", ImageKind.gifFrames(gif(n), max = 2), ImageKind.gifFrames(stream(gif(n)), max = 2))
+            assertEquals("frames $n", ImageKind.gifFrames(gif(n), max = 100), ImageKind.gifFrames(stream(gif(n)), max = 100))
+        }
+        val g = gif(3)
+        assertEquals(2, ImageKind.gifFrames(stream(g.copyOf(g.size - 20)), max = 100))
+        assertEquals(0, ImageKind.gifFrames(stream(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()))))
+        assertEquals(0, ImageKind.gifFrames(stream(ByteArray(0))))
+    }
+
+    @Test
+    fun streamingStopsAtTheSecondFrameWithoutReadingTheRest() {
+        // Two frames, the first with 4 MB of image data, then 50 MB nobody needs to read.
+        val big = java.io.ByteArrayOutputStream()
+        val one = gif(2)
+        val headerEnd = 13 + 6 + 19 // header and colour table, NETSCAPE loop block
+        big.write(one, 0, headerEnd)
+        big.write(byteArrayOf(0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2))
+        val block = ByteArray(256).also { it[0] = 255.toByte() }
+        repeat(4 * 1024 * 1024 / 255) { big.write(block) }
+        big.write(0)
+        big.write(byteArrayOf(0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 0))
+        val bytes = big.toByteArray()
+        var read = 0L
+        val counting = object : java.io.FilterInputStream(stream(bytes)) {
+            override fun read(): Int = super.read().also { if (it >= 0) read++ }
+            override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) read += it }
+        }
+        assertEquals(2, ImageKind.gifFrames(counting, max = 2))
+        // Only block lengths and headers are read; the data itself is skipped.
+        assertTrue("read $read bytes", read < 64 * 1024)
+    }
 }
