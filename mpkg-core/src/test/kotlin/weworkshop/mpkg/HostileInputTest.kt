@@ -197,6 +197,28 @@ class HostileInputTest {
         }
     }
 
+    // C-L11
+    @Test
+    fun paddingAfterTheImagesDoesNotMakeATextureAnimated() {
+        val png = Fixtures.png(8, 8, Fixtures::pattern)
+        val padded = Tex.parse(Fixtures.tex(texW = 8, texH = 8, imageFormat = Tex.IMAGE_PNG, images = listOf(listOf(Fixtures.Mip(8, 8, png))), tail = ByteArray(16)))
+        assertTrue(!padded.isAnimated)
+        assertTrue(padded.isPassthrough)
+        val gif = Tex.parse(Fixtures.tex(texW = 8, texH = 8, imageFormat = Tex.IMAGE_PNG, images = listOf(listOf(Fixtures.Mip(8, 8, png))), tail = "TEXS0003".toByteArray() + ByteArray(8)))
+        assertTrue(gif.isAnimated)
+    }
+
+    @Test
+    fun lz4BoundDoesNotOverflow() {
+        try {
+            Lz4.bound(Int.MAX_VALUE - 8)
+            fail("bound accepted")
+        } catch (e: IllegalArgumentException) {
+            // expected
+        }
+        assertEquals(100 + 0 + 16, Lz4.bound(100))
+    }
+
     @Test
     fun outOfMemoryWhileReadingATextureBecomesAPlainError() {
         val dir = Fixtures.sceneDir(tmp.newFolder("src"))

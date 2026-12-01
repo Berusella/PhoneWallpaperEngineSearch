@@ -190,10 +190,13 @@ object IntLiteralRule : ShaderRule {
         val t = buildTables(source)
         val lines = source.split("\n")
         val sb = StringBuilder(source.length + 64)
+        var continued = false
         for (i in lines.indices) {
             check()
             val h = IntArray(1)
-            sb.append(rewriteLine(lines[i], t, h))
+            // A line continuing a #define (the one before ends with a backslash) is preprocessor text too.
+            sb.append(if (continued) lines[i] else rewriteLine(lines[i], t, h))
+            continued = (continued || ltrim(lines[i]).startsWith("#")) && lines[i].endsWith("\\")
             hitsOut[0] += h[0]
             if (i < lines.size - 1) sb.append('\n')
         }
@@ -206,7 +209,11 @@ object IntLiteralRule : ShaderRule {
         // Declarations inside block comments don't count (a commented-out `float k;` made a later `int k` float).
         val mask = GlslText.commentMask(source)
         val code = CharArray(source.length) { if (mask[it] && source[it] != '\n') ' ' else source[it] }
+        var continued = false
         for (raw in String(code).split("\n")) {
+            val wasContinued = continued
+            continued = (continued || ltrim(raw).startsWith("#")) && rtrim(raw).endsWith("\\")
+            if (wasContinued) continue
             var line = stripComment(raw)
             var e = line.length
             while (e > 0 && line[e - 1] == '\r') e--

@@ -36,14 +36,17 @@ class TexInfo(
     val images: List<List<TexMip>>,
     val tailStart: Int,
     val totalSize: Int,
+    /** The bytes after the images begin with a GIF frame table ("TEXS"). */
+    val hasFrameTable: Boolean = false,
 ) {
     val isVideo: Boolean get() = (flags and Tex.FLAG_VIDEO) != 0 || isVideoMp4 == 1 || imageFormat == Tex.IMAGE_MP4
 
     /**
      * A GIF texture (flag, an embedded GIF, or a frame table after the images). The frame table
-     * holds positions in the sprite sheet, so these are never resized here.
+     * holds positions in the sprite sheet, so these are never resized here. Other bytes after the
+     * images (padding) don't make a texture animated.
      */
-    val isAnimated: Boolean get() = (flags and Tex.FLAG_GIF) != 0 || imageFormat == Tex.IMAGE_GIF || tailStart < totalSize
+    val isAnimated: Boolean get() = (flags and Tex.FLAG_GIF) != 0 || imageFormat == Tex.IMAGE_GIF || hasFrameTable
 
     /** Each mip is an embedded PNG or JPEG ("passthrough"): the kind that is decoded to RGBA. */
     val isPassthrough: Boolean get() = imageFormat != -1 && images.isNotEmpty()
@@ -176,7 +179,8 @@ object Tex {
             }
             images += mips
         }
-        return TexInfo(format, flags, texW, texH, imgW, imgH, unk, container, imageFormat, isVideoMp4, images, c.p, b.size)
+        val frameTable = b.size - c.p >= 4 && (0 until 4).all { b.byte(c.p + it) == "TEXS"[it].code.toByte() }
+        return TexInfo(format, flags, texW, texH, imgW, imgH, unk, container, imageFormat, isVideoMp4, images, c.p, b.size, frameTable)
     }
 
     private fun printable(s: String) = "\"" + s.take(12).map { if (it in ' '..'~') it else '?' }.joinToString("") + "\""

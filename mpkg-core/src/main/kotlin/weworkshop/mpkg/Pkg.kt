@@ -162,9 +162,20 @@ object MpkgWriter {
                 fos.fd.sync()
             }
             Files.move(tmp.toPath(), out.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            syncDir(out.absoluteFile.parentFile)
         } catch (t: Throwable) {
             tmp.delete()
             throw t
+        }
+    }
+
+    /** Puts the rename on disk too (a power cut could otherwise bring the old file back). Best effort: not every file system allows it. */
+    private fun syncDir(dir: File?) {
+        if (dir == null) return
+        try {
+            java.nio.channels.FileChannel.open(dir.toPath(), java.nio.file.StandardOpenOption.READ).use { it.force(true) }
+        } catch (_: Exception) {
+            // not supported here (e.g. some FUSE storage); the file itself was synced
         }
     }
 

@@ -77,6 +77,13 @@ class ShaderReviewTest {
         assertEquals(0, r.edits)
     }
 
+    // C-L11: continuation lines of a #define are preprocessor text, left as written.
+    @Test
+    fun defineContinuationLinesAreLeftAlone() {
+        val src = "uniform float x;\n#define FOO(v) \\\n\tmax(v, 1) \\\n\t+ v * 2\nvoid main() { float y = x * 2; }\n"
+        assertEquals(src.replace("x * 2;", "x * 2.0;"), text(patch(src)))
+    }
+
     @Test
     fun theStockLightRaysShaderStillGetsTheRule() {
         val r = patch(ShaderExtCases.GODRAYS_FRAG_IN)
