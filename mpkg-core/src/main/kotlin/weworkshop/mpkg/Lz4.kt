@@ -16,7 +16,11 @@ object Lz4 {
     class Block(val bytes: ByteArray, val length: Int)
 
     /** Worst case of [compress] for [n] input bytes. */
-    fun bound(n: Int): Int = n + n / 255 + 16
+    fun bound(n: Int): Int {
+        val b = n.toLong() + n / 255 + 16
+        require(b <= Int.MAX_VALUE) { "too large for one LZ4 block" }
+        return b.toInt()
+    }
 
     fun compress(src: ByteArray, n: Int = src.size): Block {
         val dst = ByteArray(bound(n))
