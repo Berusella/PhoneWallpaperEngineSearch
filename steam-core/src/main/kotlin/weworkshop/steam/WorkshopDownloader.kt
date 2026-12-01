@@ -198,7 +198,7 @@ class WorkshopDownloader(
             LogManager.removeListener(errorCollector)
         }
 
-        val files = contentFiles(outputDir)
+        val files = ItemContent.files(outputDir)
         val bytes = files.sumOf { it.length() }
         // Retried CDN errors are logged too, so errors alone don't mean failure. But with no
         // completed depot, an error means the item was skipped (e.g. no access to the depot).
@@ -243,15 +243,6 @@ class WorkshopDownloader(
     }
 
     companion object {
-        /**
-         * What is actually on disk, without hidden entries at the top: DepotDownloader's state
-         * in .DepotDownloader/, its backup, and other tools' marker files such as .we-browser.json.
-         */
-        fun contentFiles(dir: File): List<File> = dir.walkTopDown()
-            .onEnter { it == dir || !(it.parentFile == dir && it.name.startsWith(".")) }
-            .filter { it.isFile && !(it.parentFile == dir && it.name.startsWith(".")) }
-            .toList()
-
         /** One plain line for a failed download. */
         fun describeFailure(e: Throwable): String = when {
             DownloadBookkeeping.isBookkeepingError(e) ->

@@ -59,11 +59,11 @@ class LibraryScanner(
      * Deletes `<root>/<id>` (path-checked, refused while a job for it is active, and refused when it is
      * not [dirPath], the folder the list showed), then rescans.
      */
-    fun delete(id: Long, jobState: JobState?, dirPath: String? = null): Library.DeleteResult {
-        val r = Library.delete(root(), id.toString(), jobState, dirPath)
-        log("Delete item folder $id: ${r.javaClass.simpleName}" + ((r as? Library.DeleteResult.Refused)?.reason?.let { " ($it)" } ?: ""))
+    fun delete(id: Long, jobState: JobState?, dirPath: String? = null): ItemFolder.DeleteResult {
+        val r = ItemFolder.open(root(), id)?.delete(jobState, dirPath) ?: ItemFolder.DeleteResult.Refused("not a Workshop item folder")
+        log("Delete item folder $id: ${r.javaClass.simpleName}" + ((r as? ItemFolder.DeleteResult.Refused)?.reason?.let { " ($it)" } ?: ""))
         // Gone from the list at once; the rescan confirms.
-        if (r is Library.DeleteResult.Deleted || r is Library.DeleteResult.Missing) {
+        if (r is ItemFolder.DeleteResult.Deleted || r is ItemFolder.DeleteResult.Missing) {
             _state.value = _state.value.copy(items = _state.value.items.filter { it.id != id })
         }
         rescanSoon()

@@ -37,7 +37,7 @@ import io.github.berusella.wesearch.ui.filters.FilterSheetActions
 import io.github.berusella.wesearch.ui.filters.FilterSheetHost
 import io.github.berusella.wesearch.ui.filters.FilterSheetUiState
 import io.github.berusella.wesearch.download.DlButton
-import io.github.berusella.wesearch.download.Library
+import io.github.berusella.wesearch.download.ItemFolder
 import io.github.berusella.wesearch.download.QueueButtons
 import io.github.berusella.wesearch.download.StartResult
 import io.github.berusella.wesearch.logic.DownloadJobs
@@ -488,12 +488,12 @@ private suspend fun deleteFolder(graph: AppGraph, e: io.github.berusella.wesearc
     val state = graph.queue.jobs.value.firstOrNull { it.id == e.id }?.state
     val r = withContext(Dispatchers.IO) { graph.library.delete(e.id, state, e.dirPath) }
     when (r) {
-        is Library.DeleteResult.Deleted, Library.DeleteResult.Missing -> {
+        is ItemFolder.DeleteResult.Deleted, ItemFolder.DeleteResult.Missing -> {
             graph.queue.forget(e.id)
             toast.show("Deleted")
         }
-        is Library.DeleteResult.Refused -> toast.show("Not deleted: ${r.reason}.")
-        is Library.DeleteResult.Failed -> toast.show(r.reason)
+        is ItemFolder.DeleteResult.Refused -> toast.show("Not deleted: ${r.reason}.")
+        is ItemFolder.DeleteResult.Failed -> toast.show(r.reason)
     }
 }
 

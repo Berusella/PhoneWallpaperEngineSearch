@@ -167,19 +167,17 @@ class DownloadQueueTest {
         assertEquals(100f, j.progress)
         assertEquals(1, j.attempts)
         assertNull(j.error) // a Video: no phone note
-        val dir = File(root(), "11")
-        val m = Markers.read(dir)!!
-        assertTrue(m.complete)
-        assertEquals("clip 11.mp4", m.video)
-        assertEquals("Video", m.type)
-        assertEquals("preview.jpg", m.preview)
+        val marker = File(root(), "11/${ItemFolder.MARKER}").readText()
+        assertTrue(marker, marker.contains("\"title\": \"Item 11\",\n \"state\": \"complete\","))
+        assertTrue(marker, marker.contains("\"video\": \"clip 11.mp4\",\n \"preview\": \"preview.jpg\","))
+        assertTrue(marker, marker.contains("\"type\": \"Video\","))
         assertEquals(listOf("clip 11.mp4", "preview.jpg", "project.json").sorted(), env.scanned.sorted())
         assertEquals(listOf(true, false), running)
         // Saved: a new queue reads the finished job back.
         val again = store().read()!!
         assertEquals(JobState.DONE, again.job(11)!!.state)
         // The library calls it complete; enqueueing it again says so.
-        assertTrue(Library.entryFor(root(), 11, j)!!.complete)
+        assertEquals(LibraryEntry.State.COMPLETE, ItemFolder.open(root(), 11)!!.read(j)!!.state)
         assertTrue(q.enqueue(snap(11)) is DownloadJobs.EnqueueResult.AlreadyDownloaded)
     }
 
@@ -257,8 +255,8 @@ class DownloadQueueTest {
         assertEquals(DownloadJobs.Reasons.NOT_FOUND, q.state.value.job(44)!!.error)
         assertEquals("No progress for 2 minutes (Steam stopped sending). Retry resumes where it left off.", q.state.value.job(45)!!.error)
         // The incomplete marker stays: the Downloaded list offers Resume.
-        assertEquals("incomplete", Markers.read(File(root(), "41"))!!.state)
-        assertEquals(LibraryEntry.State.INCOMPLETE, Library.entryFor(root(), 41, stall)!!.state)
+        assertTrue(File(root(), "41/${ItemFolder.MARKER}").readText().contains("\"state\": \"incomplete\""))
+        assertEquals(LibraryEntry.State.INCOMPLETE, ItemFolder.open(root(), 41)!!.read(stall)!!.state)
         // Retry runs it again, and this time it works.
         env.script = { id, dir, _, _ -> FakeEnv.writeVideo(dir, id); DownloadResult.Done(3, 3_000) }
         assertTrue(q.retry(41) is DownloadJobs.RetryResult.Queued)
@@ -719,7 +717,7 @@ class DownloadQueueTest {
         assertEquals("no_space", j.errorCode)
         assertEquals(3_000_000_000L, j.fileSize)
         assertTrue(env.downloadCalls.isEmpty())
-        assertFalse("nothing written before the check", File(root(), "701/${Markers.NAME}").exists())
+        assertFalse("nothing written before the check", File(root(), "701/${ItemFolder.MARKER}").exists())
         // An edited favorite with an invented size: Steam's real size wins, and the download runs.
         env.infos[702] = ItemInfo(ItemInfo.Status.OK, "Small", WorkshopPaths.WALLPAPER_ENGINE_APP_ID, 5_000_000)
         q.enqueue(JobSnapshot(702, "Small", null, 1_000_000_000_000_000L, "Video"))

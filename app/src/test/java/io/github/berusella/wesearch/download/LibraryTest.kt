@@ -14,7 +14,7 @@ import java.io.File
 import java.nio.file.Files
 
 /**
- * Library classification on folders built here, shaped like the real ones on the phone: items
+ * The Downloaded list (`Library.scan`, which reads each folder through [ItemFolder]): classification on folders built here, shaped like the real ones on the phone: items
  * from the web app's .NET DepotDownloader (binary bookkeeping, sometimes a marker), items this
  * app downloaded, a Scene whose project.json "file" lives inside scene.pkg, junk.
  */
@@ -28,7 +28,7 @@ class LibraryTest {
         val d = File(root, id).apply { mkdirs() }
         if (project != null) File(d, "project.json").writeText(project)
         for ((n, size) in files) File(d, n).apply { parentFile.mkdirs() }.writeBytes(ByteArray(size))
-        if (marker != null) File(d, Markers.NAME).writeText(marker)
+        if (marker != null) File(d, ItemFolder.MARKER).writeText(marker)
         if (termux) {
             // The .NET tool's bookkeeping: binary protobuf files our downloader can't read.
             val dd = File(d, ".DepotDownloader").apply { mkdirs() }
@@ -56,6 +56,7 @@ class LibraryTest {
         assertEquals(File(root, "3900000301/preview.gif").path, e.previewPath)
         assertNull(e.phoneNote)
         assertEquals("A video", e.title)
+        assertFalse(e.sceneProject)
         assertNotNull(e.completedAt)
         // Size on disk counts the bookkeeping too.
         assertEquals(1100L + 80 + 4 + 4 + video("A video", "Some Title PC.mp4").length, e.size)
@@ -106,6 +107,7 @@ class LibraryTest {
         // A Scene is imported as its folder.
         assertEquals(File(root, "3900000303").path, e.importPath)
         assertNull(e.phoneNote)
+        assertTrue(e.sceneProject)
     }
 
     @Test
@@ -196,72 +198,6 @@ class LibraryTest {
         assertEquals(LibraryEntry.State.FOUND_ON_DISK, scan().getValue(31).state)
     }
 
-    // ---- resolve and delete ----------------------------------------------------------------
-
-    @Test
-    fun resolveItemDirOnlyAcceptsDirectNumericChildren() {
-        assertEquals(File(root.canonicalFile, "123"), Library.resolveItemDir(root, "123"))
-        for (bad in listOf("", "..", "../123", "/etc", "12/34", "abc", "1.5", "123456789012345678901", " 1", "1 ", "-1")) {
-            assertNull("accepted \"$bad\"", Library.resolveItemDir(root, bad))
-        }
-        val outside = tmp.newFolder("victim")
-        Files.createSymbolicLink(File(root, "77").toPath(), outside.toPath())
-        assertNull(Library.resolveItemDir(root, "77"))
-    }
-
-    @Test
-    fun deleteRemovesTheWholeFolderWithBookkeeping() {
-        val d = item("40", video("Gone", "g.mp4"), mapOf("g.mp4" to 10, "sub/deep.bin" to 3), """{"state": "complete"}""")
-        assertEquals(Library.DeleteResult.Deleted, Library.delete(root, "40", JobState.DONE))
-        assertFalse(d.exists())
-        assertEquals(Library.DeleteResult.Missing, Library.delete(root, "40", null))
-    }
-
-    @Test
-    fun deleteRefusesUnsafeIdsSymlinksAndActiveJobs() {
-        val outside = tmp.newFolder("keep")
-        val keep = File(outside, "precious.txt").apply { writeText("keep me") }
-        for (bad in listOf("..", "../keep", "/tmp", "abc", "")) {
-            assertTrue(bad, Library.delete(root, bad, null) is Library.DeleteResult.Refused)
-        }
-        Files.createSymbolicLink(File(root, "50").toPath(), outside.toPath())
-        assertTrue(Library.delete(root, "50", null) is Library.DeleteResult.Refused)
-        assertTrue(keep.exists())
-        // A plain file with a numeric name isn't an item folder.
-        File(root, "51").writeText("x")
-        assertTrue(Library.delete(root, "51", null) is Library.DeleteResult.Refused)
-        // Queued or running: cancel first.
-        val d = item("52", video("Busy", "b.mp4"), mapOf("b.mp4" to 1))
-        assertTrue(Library.delete(root, "52", JobState.RUNNING) is Library.DeleteResult.Refused)
-        assertTrue(Library.delete(root, "52", JobState.QUEUED) is Library.DeleteResult.Refused)
-        assertTrue(d.exists())
-    }
-
-    @Test
-    fun deleteNeverFollowsASymlinkInsideTheFolder() {
-        val outside = tmp.newFolder("outside")
-        val keep = File(outside, "keep.txt").apply { writeText("keep me") }
-        val d = item("60", video("Links", "a.mp4"), mapOf("a.mp4" to 1))
-        Files.createSymbolicLink(File(d, "link-dir").toPath(), outside.toPath())
-        Files.createSymbolicLink(File(d, "link-file").toPath(), keep.toPath())
-        assertEquals(Library.DeleteResult.Deleted, Library.delete(root, "60", null))
-        assertFalse(d.exists())
-        assertTrue(keep.exists())
-        assertEquals("keep me", keep.readText())
-    }
-
-    @Test
-    fun removeIfOnlyMarker() {
-        val d = File(root, "70").apply { mkdirs() }
-        Markers.writeIncomplete(d, 70, 1_000)
-        Library.removeIfOnlyMarker(d)
-        assertFalse(d.exists())
-        val e = item("71", null, mapOf("x" to 1))
-        Markers.writeIncomplete(e, 71, 1_000)
-        Library.removeIfOnlyMarker(e)
-        assertTrue(e.exists())
-    }
-
     /** Review 1, D-L2 / B-L4: "0123" is not item 123, so one id never gives two rows (one lazy key twice). */
     @Test
     fun onlyTheCanonicalSpellingOfAnIdIsListed() {
@@ -286,18 +222,5 @@ class LibraryTest {
         val ids = Library.scan(root, listOf(Job(id = 35, title = "Queued", state = JobState.QUEUED))).items.map { it.id }.toSet()
         assertEquals(setOf(31L, 32L, 33L, 34L, 35L), ids)
         assertEquals(LibraryEntry.State.FOUND_ON_DISK, scan().getValue(31).state)
-    }
-
-    /** Review 1, B-L4: Delete removes the folder the dialog showed, or nothing. */
-    @Test
-    fun deleteRefusesWhenTheFolderIsNotTheOneShown() {
-        val other = tmp.newFolder("Other")
-        val shown = File(other, "80").apply { mkdirs() }
-        val d = item("80", video("Here", "h.mp4"), mapOf("h.mp4" to 1))
-        assertTrue(Library.delete(root, "80", null, shown.path) is Library.DeleteResult.Refused)
-        assertTrue(d.exists())
-        assertTrue(Library.delete(root, "80", null, File(other, "0080").path) is Library.DeleteResult.Refused)
-        assertEquals(Library.DeleteResult.Deleted, Library.delete(root, "80", null, d.path))
-        assertFalse(d.exists())
     }
 }

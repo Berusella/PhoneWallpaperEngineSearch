@@ -17,9 +17,9 @@ import kotlinx.coroutines.runBlocking
 import weworkshop.steam.CmCatalog
 import weworkshop.steam.CryptoCheck
 import weworkshop.steam.DownloadBookkeeping
+import weworkshop.steam.ItemContent
 import weworkshop.steam.RecordLine
 import weworkshop.steam.SteamSession
-import weworkshop.steam.WorkshopDownloader
 import weworkshop.steam.WorkshopQuery
 import weworkshop.steam.ZstdCheck
 
@@ -124,7 +124,7 @@ class SmokeTest {
             assertTrue(line != null && line.contains(DownloadBookkeeping.BACKUP_DIR))
             assertEquals(DownloadBookkeeping.Check.Clean, DownloadBookkeeping.check(dir))
             assertEquals(4096L, java.io.File(dir, "video.mp4").length())
-            assertEquals(listOf("video.mp4"), WorkshopDownloader.contentFiles(dir).map { it.name })
+            assertEquals(listOf("video.mp4"), ItemContent.files(dir).map { it.name })
         } finally {
             dir.parentFile?.deleteRecursively()
         }

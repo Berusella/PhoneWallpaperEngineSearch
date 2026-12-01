@@ -12,7 +12,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import io.github.berusella.wesearch.download.Markers
+import io.github.berusella.wesearch.download.ItemFolder
 import io.github.berusella.wesearch.download.WorkshopPaths
 import io.github.berusella.wesearch.log.AppLog
 import io.github.berusella.wesearch.logic.JobState
@@ -74,7 +74,7 @@ class DownloadsSmokeTest {
         val half = File(root, halfId.toString()).apply { mkdirs() }
         File(half, "project.json").writeText("""{"title": "Smoke test scene, unfinished", "type": "scene", "file": "scene.json"}""")
         File(half, "scene.pkg").writeBytes(ByteArray(50_000))
-        Markers.writeIncomplete(half, halfId, System.currentTimeMillis())
+        ItemFolder.open(root, halfId)!!.begin(System.currentTimeMillis())
         graph.downloadRoot.value = root
         graph.library.rescanSoon()
 

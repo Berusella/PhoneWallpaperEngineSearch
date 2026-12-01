@@ -140,7 +140,7 @@ class DownloadBookkeepingTest {
         val dir = itemDir(foreignConfig)
         File(dir, "materials/.keep").apply { parentFile.mkdirs(); writeText("") }
         DownloadBookkeeping.prepare(dir)
-        val names = WorkshopDownloader.contentFiles(dir).map { it.relativeTo(dir).path }.sorted()
+        val names = ItemContent.files(dir).map { it.relativeTo(dir).path }.sorted()
         assertEquals(listOf("materials/.keep", "project.json", "video.mp4"), names)
     }
 }

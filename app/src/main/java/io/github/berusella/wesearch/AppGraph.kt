@@ -23,7 +23,7 @@ import io.github.berusella.wesearch.convert.ConvertFile
 import io.github.berusella.wesearch.convert.ConvertRequest
 import io.github.berusella.wesearch.convert.SceneConversions
 import io.github.berusella.wesearch.download.DownloadQueue
-import io.github.berusella.wesearch.download.Library
+import io.github.berusella.wesearch.download.ItemFolder
 import io.github.berusella.wesearch.logic.Job as QueueJob
 import io.github.berusella.wesearch.logic.JobState
 import io.github.berusella.wesearch.download.LibraryScanner
@@ -173,7 +173,7 @@ class AppGraph(private val context: Context) {
         store = JsonStore(File(context.filesDir, "converted.json"), ConvertFile.serializer(), AppLog::i),
         env = object : ConvertEnv {
             override fun outDir(): File = mpkgDir.value
-            override fun itemDir(id: Long): File? = Library.resolveItemDir(downloadRoot.value, id.toString())?.takeIf { it.isDirectory }
+            override fun itemDir(id: Long): File? = ItemFolder.open(downloadRoot.value, id)?.takeIf { it.exists() }?.dir
             override fun workDir(): File = File(context.cacheDir, "mpkg-work")
             override val decoder = AndroidImageDecoder()
             override fun screenLongEdge(): Int = screenLongEdgePx
@@ -295,10 +295,9 @@ class AppGraph(private val context: Context) {
         val s = settings.state.value
         if (j.state != JobState.DONE || !s.convertAfterDownload) return
         try {
-            val dir = Library.resolveItemDir(downloadRoot.value, j.id.toString()) ?: return
-            val info = Library.inspect(dir)
-            if (info.type != "scene") return
-            conversions.start(ConvertRequest(j.id, j.title.ifBlank { info.projectTitle.orEmpty() }, s.quality, auto = true))
+            val item = ItemFolder.open(downloadRoot.value, j.id)?.read(j) ?: return
+            if (!item.sceneProject) return
+            conversions.start(ConvertRequest(j.id, j.title.ifBlank { item.title }, s.quality, auto = true))
         } catch (e: Exception) {
             AppLog.e("Could not start the conversion after download", e)
         }

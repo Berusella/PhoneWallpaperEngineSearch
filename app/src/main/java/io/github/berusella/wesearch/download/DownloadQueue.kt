@@ -229,7 +229,7 @@ class DownloadQueue(
     // ---- actions -------------------------------------------------------------------------
 
     fun enqueue(snap: JobSnapshot, force: Boolean = false): DownloadJobs.EnqueueResult {
-        val complete = !force && Library.entryFor(root(), snap.id, _state.value.job(snap.id))?.complete == true
+        val complete = !force && ItemFolder.open(root(), snap.id)?.read(_state.value.job(snap.id))?.complete == true
         val r = synchronized(lock) {
             val r = DownloadJobs.enqueue(_state.value, snap, clock(), complete, force)
             setState(r.queue)
@@ -480,10 +480,10 @@ class DownloadQueue(
         if (!env.hasLogin()) return Outcome(JobState.NEEDS_LOGIN, "no_login", Reasons.NO_LOGIN)
         env.selfCheck()?.let { return Outcome(JobState.FAILED, "self_check", it) }
         env.storageProblem(base)?.let { return Outcome(JobState.FAILED, "storage", it) }
-        val dir = Library.resolveItemDir(base, id.toString())
+        val folder = ItemFolder.open(base, id)
             ?: return Outcome(JobState.FAILED, "unsafe_path", "The item folder is not a plain folder inside the download folder.")
         // Only the margin here: the size that counts is Steam's, known after the item details (B-L7).
-        checkSpace(base, dir, null)?.let { return it }
+        checkSpace(base, folder, null)?.let { return it }
         if (cancelled(id, run)) return stoppedOutcome(run) ?: Outcome(JobState.CANCELLED, "cancelled", Reasons.CANCELLED)
 
         var tries = 0
@@ -492,7 +492,7 @@ class DownloadQueue(
             // No network: don't spend the attempt on connects that can't work.
             if (!network) return waitOutcome()
             try {
-                return onSession(id, run, dir, job)
+                return onSession(id, run, folder, job)
             } catch (e: Dropped) {
                 if (!network) return waitOutcome()
                 if (tries >= 2) return Outcome(JobState.FAILED, "dropped", Reasons.DROPPED)
@@ -512,14 +512,15 @@ class DownloadQueue(
 
     private fun waitOutcome() = Outcome(JobState.QUEUED, WAIT_CODE, Reasons.WAITING)
 
-    private fun checkSpace(base: File, dir: File, fileSize: Long?): Outcome? {
-        val existing = if (dir.isDirectory) Library.inspect(dir).size else 0L
+    private fun checkSpace(base: File, folder: ItemFolder, fileSize: Long?): Outcome? {
+        val existing = folder.bytesOnDisk()
         val need = DownloadJobs.spaceNeeded(fileSize, existing)
         val free = env.freeBytes(base) ?: return null
         return if (free < need) Outcome(JobState.FAILED, "no_space", Reasons.noSpace(need / 1_000_000, free / 1_000_000)) else null
     }
 
-    private suspend fun onSession(id: Long, run: Run, dir: File, job: Job): Outcome {
+    private suspend fun onSession(id: Long, run: Run, folder: ItemFolder, job: Job): Outcome {
+        val dir = folder.dir
         setPhase(id, env.sessionPhase())
         return env.withSession(run.slot) { s ->
             setPhase(id, Phase.READING_ITEM)
@@ -547,12 +548,11 @@ class DownloadQueue(
             val size = _state.value.job(id)?.fileSize
             if (cancelled(id, run)) return@withSession stoppedOutcome(run) ?: Outcome(JobState.CANCELLED, "cancelled", Reasons.CANCELLED)
             // Steam's size (or the snapshot's when Steam gave none) against the free space (B-L7).
-            checkSpace(dir.parentFile ?: dir, dir, size)?.let { return@withSession it }
+            checkSpace(dir.parentFile ?: dir, folder, size)?.let { return@withSession it }
 
             // "incomplete" until a verified success replaces it.
             try {
-                dir.mkdirs()
-                Markers.writeIncomplete(dir, id, clock())
+                folder.begin(clock())
             } catch (e: Exception) {
                 return@withSession Outcome(JobState.FAILED, "storage", "Can't write to ${dir.path}. Allow All files access, then retry.")
             }
@@ -584,12 +584,12 @@ class DownloadQueue(
                 timedOut -> Outcome(JobState.FAILED, "timeout", Reasons.timeout(limitSec))
                 !s.alive -> throw Dropped()
                 else -> when (res) {
-                    is DownloadResult.Done -> verify(id, dir, res)
+                    is DownloadResult.Done -> verify(id, folder, res)
                     is DownloadResult.Failure -> classify(res)
                 }
             }
         }.also { o ->
-            if (o.state == JobState.NOT_FOUND || o.state == JobState.NO_ACCESS || o.state == JobState.NEEDS_LOGIN) Library.removeIfOnlyMarker(dir)
+            if (o.state == JobState.NOT_FOUND || o.state == JobState.NO_ACCESS || o.state == JobState.NEEDS_LOGIN) folder.removeIfOnlyMarker()
         }
     }
 
@@ -602,35 +602,21 @@ class DownloadQueue(
         DownloadResult.Cancelled, is DownloadResult.Failed -> Outcome(JobState.FAILED, "download", Reasons.failed(f.detail))
     }
 
-    /** After a successful run: the main file must be there; then the complete marker and a media scan (`_complete`). */
-    private fun verify(id: Long, dir: File, res: DownloadResult.Done): Outcome {
+    /** After a successful run: the folder marks itself complete when its main file is there; then a media scan (`_complete`). */
+    private fun verify(id: Long, folder: ItemFolder, res: DownloadResult.Done): Outcome {
         setPhase(id, Phase.VERIFYING)
-        val info = Library.inspect(dir)
-        val main = info.main ?: info.mainGuess
-        if (main == null || info.files == 0) return Outcome(JobState.FAILED, "verify", Reasons.NO_MAIN_FILE)
-        setPhase(id, Phase.FINISHING)
-        val job = _state.value.job(id)
-        try {
-            Markers.writeComplete(
-                dir, id,
-                title = job?.title?.ifBlank { null } ?: info.projectTitle.orEmpty(),
-                nowMs = clock(),
-                video = main,
-                preview = info.preview,
-                size = info.size,
-                type = Library.prettyType(info.type),
-                alreadyPresent = false,
-            )
-        } catch (e: Exception) {
-            return Outcome(JobState.FAILED, "verify", "Could not write ${Markers.NAME} in ${dir.path}.")
+        val done = when (val f = folder.finish(_state.value.job(id)?.title, clock())) {
+            is ItemFolder.Finish.Complete -> f
+            ItemFolder.Finish.NoMainFile -> return Outcome(JobState.FAILED, "verify", Reasons.NO_MAIN_FILE)
+            ItemFolder.Finish.MarkerNotWritten -> return Outcome(JobState.FAILED, "verify", "Could not write ${ItemFolder.MARKER} in ${folder.path}.")
         }
+        setPhase(id, Phase.FINISHING)
         try {
-            env.mediaScan(WorkshopFiles.visible(dir))
+            env.mediaScan(done.files)
         } catch (e: Exception) {
             log("Media scan failed (${e.javaClass.simpleName}); other apps see the files a little later")
         }
-        val note = Library.phoneStatus(info.type, info.main != null).second
-        return Outcome(JobState.DONE, null, note, dir = dir.path, files = res.files, bytes = info.size)
+        return Outcome(JobState.DONE, null, done.phoneNote, dir = folder.path, files = res.files, bytes = done.bytes)
     }
 
     // ---- persistence ---------------------------------------------------------------------
@@ -650,12 +636,4 @@ class DownloadQueue(
     private fun saveThrottled() {
         if (clock() - lastSave >= saveEveryMs) save()
     }
-}
-
-/** Files other apps should see after a download (no hidden bookkeeping). */
-object WorkshopFiles {
-    fun visible(dir: File): List<File> = dir.walkTopDown()
-        .onEnter { it == dir || !it.name.startsWith(".") }
-        .filter { it.isFile && !it.name.startsWith(".") }
-        .toList()
 }

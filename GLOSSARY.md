@@ -24,11 +24,11 @@ Domain terms as the code uses them. Short on purpose; the code comments have the
 
 **Bookkeeping**: DepotDownloader's own state in `<item folder>/.DepotDownloader/` (installed manifests). Unreadable or untrusted bookkeeping is moved aside so the next run checks every file (`DownloadBookkeeping`).
 
-**Item folder**: `<download folder>/<id>/`, where one item's files land, next to its marker and bookkeeping.
+**Item folder**: `<download folder>/<id>/`, where one item's files land, next to its marker and bookkeeping (`ItemFolder`, opened by id; the folder need not exist yet). It owns every rule about the folder: path safety, the marker, the main file, the type, when it counts as complete, delete. Its *content* (the item's files) is every regular file in it except what sits under a top-level name starting with a dot, which belongs to the folder (marker, bookkeeping, temp files); symlinks are not followed or counted. That one rule is `ItemContent` in steam-core, used by the downloader, the media scan and the main-file guess. The Downloaded list shows only numeric folders with a job record or a sign of a download (marker, `.DepotDownloader`, `.DepotDownloader.old` or project.json).
 
-**Marker**: `<item folder>/.we-browser.json`, shared with the we-browser tool: `incomplete` while a download runs or after it failed, `complete` (with title, main file, type, size) after a verified download (`Markers`).
+**Marker**: `<item folder>/.we-browser.json`, shared with the we-browser tool: `incomplete` while a download runs or after it failed, `complete` (with title, main file, type, size) after a verified download (written by `ItemFolder.begin` and `ItemFolder.finish`). Byte-compatible with we-browser's `json.dump(indent=1)`. A folder counts as complete with a `complete` marker whose main file is there, or, without marker or job record, when project.json's main file is there ("found on disk").
 
-**Main file**: the file that is the wallpaper (`video` in the marker): the video for a Video item, `scene.pkg` for a Scene.
+**Main file**: the file that is the wallpaper (`video` in the marker): the video for a Video item (project.json `file`), `scene.pkg` for a Scene. When neither is there, the largest top-level content file that is not project.json or `preview.*` is the guess.
 
 **Conversion**: turning a downloaded Scene into an `.mpkg` the phone app can import (`mpkg-core`, `SceneConversions`); records live in `converted.json` in the app's files folder.
 
