@@ -66,4 +66,20 @@ class ShaderReviewTest {
         val out = text(patch(src))
         assertEquals(src.replace("feather * 2;", "feather * 2.0;").replace("mix(feather, 0, 0.5)", "mix(feather, 0.0, 0.5)"), out)
     }
+
+    // C-M3: the light-rays rule only for the stock shader.
+    @Test
+    fun sampleCountInAnotherShaderIsLeftAlone() {
+        val src = "const int sampleCount = 16;\nvoid main() {\n\tfloat acc = 0.0;\n\tfor (int i = 0; i < sampleCount; i++) {\n\t\tacc += 1.0;\n\t}\n" +
+            "\tgl_FragColor = vec4(acc / float(sampleCount));\n}\n"
+        val r = patch(src)
+        assertEquals(src, text(r))
+        assertEquals(0, r.edits)
+    }
+
+    @Test
+    fun theStockLightRaysShaderStillGetsTheRule() {
+        val r = patch(ShaderExtCases.GODRAYS_FRAG_IN)
+        assertEquals(ShaderExtCases.GODRAYS_FRAG_OUT, text(r))
+    }
 }
