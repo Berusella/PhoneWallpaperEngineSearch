@@ -100,6 +100,8 @@ class SteamConnection(
     private val log: (String) -> Unit,
     private val logError: (String, Throwable?) -> Unit = { m, _ -> log("ERROR $m") },
     private val addSecret: (String, String) -> Unit = { _, _ -> },
+    /** Forgets every registered secret (sign-out). */
+    private val clearSecrets: () -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
     private val backoffMs: List<Long> = listOf(1_000, 3_000, 10_000, 30_000, 60_000),
     private val connectAttempts: Int = 3,
@@ -547,6 +549,7 @@ class SteamConnection(
         old?.retire()
         if (old != null) _link.value = LinkState.Down
         log("Signed out; the saved login and its Keystore key were deleted")
+        clearSecrets()
         _notice.value = "Signed out. The saved login was deleted."
         if (uiActive) kick()
     }

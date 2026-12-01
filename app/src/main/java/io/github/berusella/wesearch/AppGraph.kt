@@ -79,6 +79,7 @@ class AppGraph(private val context: Context) {
         log = AppLog::i,
         logError = AppLog::e,
         addSecret = { v, label -> AppLog.redactor.addSecret(v, label) },
+        clearSecrets = { AppLog.redactor.clear() },
         onInteractiveWork = ::startService,
         wakeLock = ::wakeLock,
     )

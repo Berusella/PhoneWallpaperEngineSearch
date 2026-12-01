@@ -127,6 +127,7 @@ class MemoryLogins(var login: SavedLogin? = null) : LoginStore {
 @OptIn(ExperimentalCoroutinesApi::class)
 class SteamConnectionTest {
     private val log = mutableListOf<String>()
+    private val secrets = mutableMapOf<String, String>()
 
     /**
      * The connection's own scope on the test scheduler. Not backgroundScope: advanceUntilIdle()
@@ -137,6 +138,8 @@ class SteamConnectionTest {
         factory = steam.factory(),
         tokens = logins,
         log = { log += it },
+        addSecret = { v, label -> secrets[v] = label },
+        clearSecrets = { secrets.clear() },
         clock = { testScheduler.currentTime },
         selfTests = false,
     )
@@ -409,6 +412,19 @@ class SteamConnectionTest {
         assertTrue(steam.handles[1].closed)
         assertEquals(SessionState.SignedOut("Could not connect to Steam. Check the internet connection and try again."), c.account.value)
         assertFalse(c.signingIn.value)
+    }
+
+    @Test
+    fun signOutForgetsTheRegisteredSecrets() = runTest {
+        val steam = FakeSteam()
+        val c = connection(steam)
+        c.signIn("acc", "pw".toCharArray(), preferCode = false)
+        advanceUntilIdle()
+        assertEquals("account", secrets["acc"])
+        assertEquals("token", secrets["new-refresh"])
+        c.signOut()
+        advanceUntilIdle()
+        assertTrue(secrets.isEmpty())
     }
 
     @Test
