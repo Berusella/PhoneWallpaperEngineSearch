@@ -70,6 +70,37 @@ class SmokeTest {
         assertTrue(!store.exists())
     }
 
+    /** Only definite damage counts as corrupt (the saved login is then deleted); review A-4. */
+    @Test
+    fun keystoreTokenStoreReportsDefiniteCorruption() {
+        val ctx = ApplicationProvider.getApplicationContext<WeApp>()
+        val store = TokenStore(ctx, fileName = "smoke-login-2.bin", keyAlias = "smoke_test_key_2")
+        val file = java.io.File(ctx.noBackupFilesDir, "smoke-login-2.bin")
+        try {
+            store.save(SavedLogin("smoke-test-account", "not-a-real-token"))
+            val bytes = file.readBytes()
+            bytes[bytes.size - 1] = (bytes[bytes.size - 1].toInt() xor 1).toByte()
+            file.writeBytes(bytes)
+            assertCorrupt { store.load() }
+            store.save(SavedLogin("smoke-test-account", "not-a-real-token"))
+            java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry("smoke_test_key_2")
+            assertCorrupt { store.load() }
+            file.writeBytes(byteArrayOf(3, 1, 2))
+            assertCorrupt { store.load() }
+            say("keystore token store corruption checks: OK")
+        } finally {
+            store.delete()
+        }
+    }
+
+    private fun assertCorrupt(block: () -> Unit) {
+        try {
+            block()
+            throw AssertionError("expected CorruptLoginException")
+        } catch (_: io.github.berusella.wesearch.steam.CorruptLoginException) {
+        }
+    }
+
     /**
      * The download pre-flight on a folder another tool left behind: content files plus a
      * binary .DepotDownloader/depot.config (19 arbitrary bytes) that JavaSteam can't parse.

@@ -2,9 +2,11 @@ package io.github.berusella.wesearch.steam
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import java.io.File
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -47,19 +49,30 @@ class TokenStore(
         }
     }
 
-    /** Null when nothing is saved. Throws if the file exists but cannot be decrypted. */
+    /**
+     * Null when nothing is saved. Throws [CorruptLoginException] when the file is definitely
+     * unusable (damaged, unknown format, key missing or invalidated, tag mismatch); other
+     * exceptions (an I/O or Keystore error that may pass) propagate as they are.
+     */
     fun load(): SavedLogin? {
         if (!file.isFile) return null
         val data = file.readBytes()
-        require(data.isNotEmpty()) { "saved login is empty" }
+        if (data.isEmpty()) throw CorruptLoginException("saved login is empty")
         val ivLen = data[0].toInt() and 0xff
-        require(ivLen in 12..16 && data.size > 1 + ivLen) { "saved login is damaged" }
+        if (ivLen !in 12..16 || data.size <= 1 + ivLen) throw CorruptLoginException("saved login is damaged")
         val ks = keyStore()
-        val key = ks.getKey(keyAlias, null) as? SecretKey ?: error("the Keystore key for the saved login is missing")
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, data, 1, ivLen))
-        val plain = cipher.doFinal(data, 1 + ivLen, data.size - 1 - ivLen)
-        return LoginCodec.decode(plain) ?: error("saved login has an unknown format")
+        val key = ks.getKey(keyAlias, null) as? SecretKey
+            ?: throw CorruptLoginException("the Keystore key for the saved login is missing")
+        val plain = try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, data, 1, ivLen))
+            cipher.doFinal(data, 1 + ivLen, data.size - 1 - ivLen)
+        } catch (e: AEADBadTagException) {
+            throw CorruptLoginException("the saved login does not match its key", e)
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            throw CorruptLoginException("the Keystore key for the saved login was invalidated", e)
+        }
+        return LoginCodec.decode(plain) ?: throw CorruptLoginException("saved login has an unknown format")
     }
 
     /** Deletes the file and the key. */

@@ -126,10 +126,19 @@ class FakeSteam {
 class MemoryLogins(var login: SavedLogin? = null) : LoginStore {
     var deletes = 0
     var broken = false
+    /** Passing read failures still to come (a Keystore or I/O error that may pass). */
+    var flakyReads = 0
     /** Runs inside save(), before the login is stored. */
     var beforeSave: (() -> Unit)? = null
     override fun exists() = login != null || broken
-    override fun load(): SavedLogin? = if (broken) throw IllegalStateException("bad tag") else login
+    override fun load(): SavedLogin? {
+        if (broken) throw CorruptLoginException("bad tag")
+        if (flakyReads > 0) {
+            flakyReads--
+            throw IOException("keystore busy")
+        }
+        return login
+    }
     override fun save(login: SavedLogin) {
         beforeSave?.let { beforeSave = null; it() }
         this.login = login
@@ -390,6 +399,118 @@ class SteamConnectionTest {
         val st = c.state.value
         assertTrue("offline with login: $st", st is ConnState.Offline && st.hasLogin)
         assertTrue(c.account.value is SessionState.Offline)
+    }
+
+    @Test
+    fun everyDefiniteRejectionDeletesTheLogin() = runTest {
+        for (code in listOf(EResult.Revoked, EResult.Expired, EResult.InvalidSignature, EResult.AccountLogonDenied)) {
+            val steam = FakeSteam()
+            steam.tokenResults += code
+            val logins = MemoryLogins(SavedLogin("acc", "old"))
+            val c = connection(steam, logins)
+            c.query()
+            assertEquals("$code", null, logins.login)
+        }
+    }
+
+    @Test
+    fun anUnknownResultKeepsTheLogin() = runTest {
+        val steam = FakeSteam()
+        repeat(3) { steam.tokenResults += EResult.Fail }
+        val logins = MemoryLogins(SavedLogin("acc", "keep"))
+        val c = connection(steam, logins)
+        try {
+            c.query()
+            fail("expected SteamOfflineException")
+        } catch (_: SteamOfflineException) {
+        }
+        assertEquals("keep", logins.login?.refreshToken)
+        assertEquals(0, logins.deletes)
+        runCurrent()
+        val st = c.state.value
+        assertTrue("offline with login: $st", st is ConnState.Offline && st.hasLogin)
+        // The next logon works: the count starts again.
+        c.withSession(true) { }
+        runCurrent()
+        assertEquals(ConnState.SignedIn(0), c.state.value)
+    }
+
+    @Test
+    fun repeatedUnknownResultsEndInNeedsLoginInsteadOfLoopingForEver() = runTest {
+        val steam = FakeSteam()
+        repeat(20) { steam.tokenResults += EResult.Fail }
+        val logins = MemoryLogins(SavedLogin("acc", "keep"))
+        val c = connection(steam, logins)
+        c.setUiActive(true) // the reconnect loop keeps trying while the app is open
+        advanceTimeBy(10 * 60_000)
+        runCurrent()
+        assertEquals(LogonResults.UNKNOWN_LIMIT, steam.tokenLogons.size)
+        val st = c.state.value
+        assertTrue("needs login: $st", st is ConnState.NeedsLogin)
+        assertTrue(c.account.value is SessionState.SignedOut)
+        // Kept on disk, browsing works anonymously, a download is told to sign in.
+        assertEquals("keep", logins.login?.refreshToken)
+        assertEquals(0, logins.deletes)
+        c.query()
+        try {
+            c.withSession(true) { }
+            fail("expected NotSignedInException")
+        } catch (_: NotSignedInException) {
+        }
+        advanceTimeBy(10 * 60_000)
+        assertEquals("no more logons with it", LogonResults.UNKNOWN_LIMIT, steam.tokenLogons.size)
+
+        // Retry on the account screen tries it again.
+        steam.tokenResults.clear()
+        c.retrySavedLogin()
+        advanceUntilIdle()
+        assertEquals(ConnState.SignedIn(0), c.state.value)
+    }
+
+    @Test
+    fun aThrottleIsWaitedOutAndNeverCounted() = runTest {
+        val steam = FakeSteam()
+        repeat(9) { steam.tokenResults += EResult.AccountLoginDeniedThrottle }
+        val logins = MemoryLogins(SavedLogin("acc", "keep"))
+        val c = connection(steam, logins)
+        repeat(3) {
+            try {
+                c.query()
+                fail("expected SteamOfflineException")
+            } catch (_: SteamOfflineException) {
+            }
+        }
+        runCurrent()
+        assertEquals(9, steam.tokenLogons.size)
+        assertTrue(c.state.value is ConnState.Offline)
+        assertEquals("keep", logins.login?.refreshToken)
+    }
+
+    @Test
+    fun aPassingReadErrorKeepsTheLogin() = runTest {
+        val steam = FakeSteam()
+        val logins = MemoryLogins(SavedLogin("acc", "keep")).apply { flakyReads = 1 }
+        val c = connection(steam, logins)
+        c.query() // browsing goes on anonymously
+        assertEquals(0, logins.deletes)
+        try {
+            c.withSession(true) { }
+        } catch (e: Exception) {
+            fail("the read works again: $e")
+        }
+        assertEquals(listOf("keep"), steam.tokenLogons)
+    }
+
+    @Test
+    fun aPassingReadErrorMakesADownloadWait() = runTest {
+        val logins = MemoryLogins(SavedLogin("acc", "keep")).apply { flakyReads = 1 }
+        val c = connection(FakeSteam(), logins)
+        try {
+            c.withSession(true) { }
+            fail("expected SteamOfflineException")
+        } catch (_: SteamOfflineException) {
+        }
+        assertEquals("keep", logins.login?.refreshToken)
     }
 
     @Test

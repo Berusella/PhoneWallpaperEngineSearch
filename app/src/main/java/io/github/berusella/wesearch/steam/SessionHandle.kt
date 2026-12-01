@@ -57,10 +57,20 @@ class SteamSessionHandle(log: (String) -> Unit, configuration: SteamConfiguratio
 }
 
 /** Where the refresh token lives: [TokenStore] in the app, a map in tests. */
+/**
+ * The saved login is definitely unusable: damaged file, wrong format, the Keystore key is
+ * missing or invalidated, or the GCM tag doesn't match. Only this deletes it; any other
+ * exception from [LoginStore.load] is treated as passing (review A-4).
+ */
+class CorruptLoginException(message: String, cause: Throwable? = null) : java.io.IOException(message, cause)
+
 interface LoginStore {
     fun exists(): Boolean
 
-    /** Null when nothing is saved. Throws when a saved login can't be read. */
+    /**
+     * Null when nothing is saved. Throws [CorruptLoginException] when the saved login is
+     * definitely unusable, and other exceptions for failures that may pass (Keystore busy, I/O).
+     */
     fun load(): SavedLogin?
     fun save(login: SavedLogin)
     fun delete()
