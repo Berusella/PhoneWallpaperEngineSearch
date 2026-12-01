@@ -23,6 +23,7 @@ import com.github.takahirom.roborazzi.captureRoboImage
 import io.github.berusella.wesearch.logic.FilterState
 import io.github.berusella.wesearch.logic.Filters
 import io.github.berusella.wesearch.logic.Preset
+import io.github.berusella.wesearch.logic.Presets
 import io.github.berusella.wesearch.logic.QuickToggles
 import io.github.berusella.wesearch.logic.TagValue
 import io.github.berusella.wesearch.ui.filters.FilterSheetActions
@@ -194,6 +195,23 @@ class FilterSheetScreenshotTest {
         presets = SheetFixtures.presets, scrollToKey = "presets", dialog = true,
         ui = FilterSheetUiState(dialog = PresetDialog.Save, dialogText = "rainy CITIES"),
     )
+
+    /** Review D-L11: "1,000" typed into the field is refused with the thousands message. */
+    @Test
+    @Config(qualifiers = W360)
+    fun sizeThousandsSeparator360() = capture("120_sheet_size_thousands_360", scrollToKey = "size", typeSize = "1,000")
+
+    /** Review D-L7: 50 presets and a new name: the limit note, Save disabled. */
+    @Test
+    @Config(qualifiers = W360)
+    fun saveDialogAtTheLimit360() {
+        val many = (1..Presets.MAX_PRESETS).map { Preset("m$it", "Preset $it", def) }
+        capture(
+            "121_sheet_save_dialog_limit_360",
+            presets = many, scrollToKey = "presets", dialog = true,
+            ui = FilterSheetUiState(dialog = PresetDialog.Save, dialogText = "Night cities"),
+        )
+    }
 
     companion object {
         private const val SHOT = "shot"
