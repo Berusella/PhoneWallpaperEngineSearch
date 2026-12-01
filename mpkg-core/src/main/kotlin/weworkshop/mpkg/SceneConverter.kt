@@ -412,6 +412,7 @@ object SceneConverter {
         var decodedDxt = 0
         var unsupported = 0
         var baked = 0
+        var bakeFailed = false
         var keptAnimated = 0
         var keptVideo = 0
         var keptNotReducible = 0
@@ -523,6 +524,10 @@ object SceneConverter {
                         var bytes = original
                         if (opts.bakeUserValues) {
                             val b = UserValues.bake(bytes, projectBytes)
+                            if (b.problem != null) {
+                                bakeFailed = true
+                                note("value  ${e.name}  not written (${b.problem}); the scene keeps its own values")
+                            }
                             if (b.changed) {
                                 bytes = b.bytes
                                 baked += b.changes.size
@@ -594,6 +599,7 @@ object SceneConverter {
         if (keptVideo > 0) notes += "${count(keptVideo, "video texture")} copied unchanged."
         if (shadersChanged > 0) notes += "Adjusted ${count(shadersChanged, "shader")} for the phone's graphics."
         if (baked > 0) notes += "${count(baked, "option value")} from the wallpaper's settings written into the scene."
+        if (bakeFailed) notes += "The wallpaper's settings couldn't be written into the scene; it shows its default values."
         if (heavyNote) notes += HeavyShader.NOTE
         return Entries(outs, notes, log, largest)
     }
