@@ -182,6 +182,9 @@ object SceneConverter {
     /** scene.json and project.json are a few KB to a few hundred KB; a larger one is refused before it is read. */
     const val MAX_JSON_FILE = 32L * 1024 * 1024
 
+    /** At most this many bytes of effect and material JSON are kept for the heavy-scene check. */
+    const val MAX_JSON_CACHE = 16L * 1024 * 1024
+
     private val PREVIEW = Regex("\"preview\"\\s*:\\s*\"([^\"]+)\"")
 
     /**
@@ -419,6 +422,7 @@ object SceneConverter {
         val projectBytes = projectFile.readBytes()
         // For the heavy-scene check: effect and material files, scene.json, heavy fragment shaders.
         val jsonTexts = HashMap<String, String>()
+        var jsonBytes = 0L
         var sceneText: String? = null
         val heavy = LinkedHashMap<String, HeavyShader.Finding>()
 
@@ -442,7 +446,11 @@ object SceneConverter {
                     continue
                 }
                 var replaced: File? = null
-                if (ext == "json" && (lower.startsWith("effects/") || lower.startsWith("materials/")) && e.size < 1_000_000) {
+                if (ext == "json" && (lower.startsWith("effects/") || lower.startsWith("materials/")) && e.size < 1_000_000 &&
+                    jsonBytes + e.size <= MAX_JSON_CACHE
+                ) {
+                    // Kept for the heavy-scene check, up to a total: past it the check just sees fewer files.
+                    jsonBytes += e.size
                     jsonTexts[lower] = String(readEntry(f, p, e), Charsets.UTF_8)
                 }
                 when {
