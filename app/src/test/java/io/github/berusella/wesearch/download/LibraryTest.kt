@@ -261,4 +261,43 @@ class LibraryTest {
         Library.removeIfOnlyMarker(e)
         assertTrue(e.exists())
     }
+
+    /** Review 1, D-L2 / B-L4: "0123" is not item 123, so one id never gives two rows (one lazy key twice). */
+    @Test
+    fun onlyTheCanonicalSpellingOfAnIdIsListed() {
+        item("123", video("Real", "r.mp4"), mapOf("r.mp4" to 1))
+        item("0123", video("Padded", "p.mp4"), mapOf("p.mp4" to 1))
+        item("0", video("Zero", "z.mp4"), mapOf("z.mp4" to 1))
+        val s = Library.scan(root, emptyList())
+        assertEquals(listOf(123L), s.items.map { it.id })
+        assertEquals(File(root.canonicalFile, "123").path, s.items.single().dirPath)
+    }
+
+    /** Review 1, B-L5: a numeric folder without any sign of a download is not listed (and so never offered for Delete). */
+    @Test
+    fun onlyFoldersWithAMarkerBookkeepingOrProjectAreListed() {
+        File(root, "2023").apply { mkdirs() }.also { File(it, "holiday.jpg").writeBytes(ByteArray(10)) }
+        item("2024", null, mapOf("x.bin" to 1), termux = false) // nothing that marks a download
+        item("31", video("Termux, no marker", "t.mp4"), mapOf("t.mp4" to 5), termux = false) // project.json only
+        item("32", null, mapOf("a.bin" to 1), marker = """{"state": "incomplete"}""", termux = false)
+        item("33", null, mapOf("a.bin" to 1)) // .DepotDownloader only
+        item("34", null, emptyMap(), termux = false).also { File(it, ".DepotDownloader.old").mkdirs() }
+        File(root, "35").mkdirs() // a queued job's folder, before anything is written
+        val ids = Library.scan(root, listOf(Job(id = 35, title = "Queued", state = JobState.QUEUED))).items.map { it.id }.toSet()
+        assertEquals(setOf(31L, 32L, 33L, 34L, 35L), ids)
+        assertEquals(LibraryEntry.State.FOUND_ON_DISK, scan().getValue(31).state)
+    }
+
+    /** Review 1, B-L4: Delete removes the folder the dialog showed, or nothing. */
+    @Test
+    fun deleteRefusesWhenTheFolderIsNotTheOneShown() {
+        val other = tmp.newFolder("Other")
+        val shown = File(other, "80").apply { mkdirs() }
+        val d = item("80", video("Here", "h.mp4"), mapOf("h.mp4" to 1))
+        assertTrue(Library.delete(root, "80", null, shown.path) is Library.DeleteResult.Refused)
+        assertTrue(d.exists())
+        assertTrue(Library.delete(root, "80", null, File(other, "0080").path) is Library.DeleteResult.Refused)
+        assertEquals(Library.DeleteResult.Deleted, Library.delete(root, "80", null, d.path))
+        assertFalse(d.exists())
+    }
 }

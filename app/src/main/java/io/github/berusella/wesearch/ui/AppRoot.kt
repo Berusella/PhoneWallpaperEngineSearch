@@ -486,7 +486,7 @@ private fun DownloadsRoute(
 
 private suspend fun deleteFolder(graph: AppGraph, e: io.github.berusella.wesearch.download.LibraryEntry, toast: ToastState) {
     val state = graph.queue.jobs.value.firstOrNull { it.id == e.id }?.state
-    val r = withContext(Dispatchers.IO) { graph.library.delete(e.id, state) }
+    val r = withContext(Dispatchers.IO) { graph.library.delete(e.id, state, e.dirPath) }
     when (r) {
         is Library.DeleteResult.Deleted, Library.DeleteResult.Missing -> {
             graph.queue.forget(e.id)
