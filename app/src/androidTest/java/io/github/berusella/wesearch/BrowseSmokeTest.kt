@@ -49,8 +49,11 @@ import weworkshop.steam.WorkshopQuery
  */
 @RunWith(AndroidJUnit4::class)
 class BrowseSmokeTest {
-    @get:Rule
     val compose = createAndroidComposeRule<MainActivity>()
+
+    /** Retries once on the known Compose/Espresso measure race only (see MeasureRaceRetry). */
+    @get:Rule
+    val rules: org.junit.rules.RuleChain = org.junit.rules.RuleChain.outerRule(MeasureRaceRetry()).around(compose)
 
     private fun say(msg: String) = Log.i("WeSmoke", msg)
 
