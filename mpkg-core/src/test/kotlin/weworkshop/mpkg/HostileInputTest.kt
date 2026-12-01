@@ -139,6 +139,17 @@ class HostileInputTest {
         assertEquals(4, PkgFormat.read(File(tmp.root, "ok.pkg").apply { writeBytes(ok) }).entries.size)
     }
 
+    // C-L3
+    @Test
+    fun manyLargeEffectFilesConvertWithinTheCacheBound() {
+        val big = ("{\"x\":\"" + "a".repeat(900_000) + "\"}").toByteArray()
+        val jsons = (1..20).map { "effects/e$it.json" to big }
+        val dir = Fixtures.sceneDir(tmp.newFolder("src"), extraTex = jsons)
+        val r = SceneConverter.convert(dir, File(tmp.root, "out.mpkg"), File(tmp.root, "work"), ConvertOptions(decodedOnHeap = true), decoder)
+        assertEquals(20, Fixtures.readMpkg(r.out).second.keys.count { it.startsWith("effects/") })
+        assertTrue(20L * big.size > SceneConverter.MAX_JSON_CACHE)
+    }
+
     @Test
     fun outOfMemoryWhileReadingATextureBecomesAPlainError() {
         val dir = Fixtures.sceneDir(tmp.newFolder("src"))
