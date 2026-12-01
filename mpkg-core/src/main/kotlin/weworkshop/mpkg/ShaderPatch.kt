@@ -28,9 +28,13 @@ interface ShaderRule {
 
     /** As [apply]; rules that depend on the stage override this. */
     fun apply(text: String, stage: ShaderStage): Pair<String, Int> = apply(text)
+
+    /** As [apply]; a rule with a long loop calls [check] in it (it throws to cancel). */
+    fun apply(text: String, stage: ShaderStage, check: () -> Unit): Pair<String, Int> = apply(text, stage)
 }
 
-class ShaderPatchResult(val bytes: ByteArray, val edits: Int, val fired: Map<String, Int>) {
+/** [skipped]: why the rules were not run (a file or line too long for them), else null. */
+class ShaderPatchResult(val bytes: ByteArray, val edits: Int, val fired: Map<String, Int>, val skipped: String? = null) {
     val changed: Boolean get() = edits > 0
 }
 
@@ -45,14 +49,31 @@ object ShaderPatcher {
         SampleKeywordRule, GodraysSamplesRule, FloatSuffixRule, MixTruncationRule, BuiltinRedefinitionRule, FragPositionRule, TanhRule,
     )
 
-    fun patch(src: ByteArray, rules: List<ShaderRule> = RULES, stage: ShaderStage = ShaderStage.OTHER): ShaderPatchResult {
+    /**
+     * Shaders are a few KB with lines of a few hundred characters. The int-literal rule rescans a
+     * line per literal, so a crafted file or line could take minutes; above these the rules are
+     * skipped and the file is copied unchanged ([ShaderPatchResult.skipped]).
+     */
+    const val MAX_FILE = 256 * 1024
+    const val MAX_LINE = 2048
+
+    @JvmOverloads
+    fun patch(src: ByteArray, rules: List<ShaderRule> = RULES, stage: ShaderStage = ShaderStage.OTHER, check: () -> Unit = {}): ShaderPatchResult {
+        if (src.size > MAX_FILE) return ShaderPatchResult(src, 0, emptyMap(), "file larger than ${MAX_FILE / 1024} KB")
         val s = String(src, Charsets.ISO_8859_1)
+        var lineStart = 0
+        while (lineStart < s.length) {
+            val nl = s.indexOf('\n', lineStart).let { if (it < 0) s.length else it }
+            if (nl - lineStart > MAX_LINE) return ShaderPatchResult(src, 0, emptyMap(), "a line longer than $MAX_LINE characters")
+            lineStart = nl + 1
+        }
         val crlf = s.contains("\r\n")
         var text = if (crlf) s.replace("\r\n", "\n") else s
         var edits = 0
         val fired = LinkedHashMap<String, Int>()
         for (r in rules) {
-            val (out, n) = r.apply(text, stage)
+            check()
+            val (out, n) = r.apply(text, stage, check)
             if (n > 0) {
                 fired[r.name] = n
                 edits += n
@@ -101,9 +122,11 @@ object CommonBlurRule : ShaderRule {
 object IntLiteralRule : ShaderRule {
     override val name = "int-literal"
 
-    override fun apply(text: String): Pair<String, Int> {
+    override fun apply(text: String): Pair<String, Int> = apply(text, ShaderStage.OTHER) {}
+
+    override fun apply(text: String, stage: ShaderStage, check: () -> Unit): Pair<String, Int> {
         val hits = IntArray(1)
-        val out = patch(text, hits)
+        val out = patch(text, hits, check)
         return if (hits[0] == 0) text to 0 else out to hits[0]
     }
 
@@ -163,11 +186,12 @@ object IntLiteralRule : ShaderRule {
         return if (i < 0) line else line.substring(0, i)
     }
 
-    private fun patch(source: String, hitsOut: IntArray): String {
+    private fun patch(source: String, hitsOut: IntArray, check: () -> Unit): String {
         val t = buildTables(source)
         val lines = source.split("\n")
         val sb = StringBuilder(source.length + 64)
         for (i in lines.indices) {
+            check()
             val h = IntArray(1)
             sb.append(rewriteLine(lines[i], t, h))
             hitsOut[0] += h[0]
