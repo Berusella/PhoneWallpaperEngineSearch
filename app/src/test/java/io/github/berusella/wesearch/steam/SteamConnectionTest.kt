@@ -5,6 +5,7 @@ import `in`.dragonbra.javasteam.steam.handlers.steamapps.License
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -640,6 +641,58 @@ class SteamConnectionTest {
         assertEquals(null, logins.login)
         assertTrue(c.state.value !is ConnState.SignedIn)
         assertTrue(steam.handles[1].closed)
+    }
+
+    @Test
+    fun aCancelledConnectDoesNotLeaveTheLinkOnConnecting() = runTest {
+        val steam = FakeSteam()
+        val c = connection(steam, MemoryLogins(SavedLogin("acc", "t")))
+        lateinit var job: kotlinx.coroutines.Job
+        steam.connectResults += { job.cancel() }
+        job = launch { c.query() }
+        advanceUntilIdle()
+        assertTrue(job.isCancelled)
+        assertEquals(LinkState.Down, c.link.value)
+        assertEquals(ConnState.Disconnected, c.state.value)
+    }
+
+    @Test
+    fun aRejectedTokenNextToAWorkingAnonymousSessionKeepsTheLinkUp() = runTest {
+        val steam = FakeSteam()
+        val logins = MemoryLogins()
+        val c = connection(steam, logins)
+        c.query()
+        logins.login = SavedLogin("acc", "old") // e.g. "The login was saved, but logging on failed"
+        steam.tokenResults += EResult.AccessDenied
+        try {
+            c.withSession(true) { }
+            fail("expected NotSignedInException")
+        } catch (_: NotSignedInException) {
+        }
+        assertEquals(LinkState.Up(false, 0), c.link.value)
+        c.query()
+        assertEquals(1, steam.handles.count { !it.closed })
+    }
+
+    @Test
+    fun aFailedTokenLogonNextToAnAnonymousSessionIsRetriedByTheReconnectLoop() = runTest {
+        val steam = FakeSteam()
+        val logins = MemoryLogins()
+        val c = connection(steam, logins)
+        c.query()
+        logins.login = SavedLogin("acc", "t")
+        repeat(3) { steam.tokenResults += EResult.ServiceUnavailable }
+        try {
+            c.withSession(true) { }
+            fail("expected SteamOfflineException")
+        } catch (_: SteamOfflineException) {
+        }
+        runCurrent()
+        assertTrue(c.state.value is ConnState.Offline)
+        // The app comes to the front: the token logon is tried again although browsing works.
+        c.setUiActive(true)
+        advanceUntilIdle()
+        assertEquals(ConnState.SignedIn(0), c.state.value)
     }
 
     @Test

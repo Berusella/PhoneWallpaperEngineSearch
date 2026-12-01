@@ -175,7 +175,7 @@ class SteamConnection(
     fun setUiActive(active: Boolean) {
         uiActive = active
         if (active) {
-            if (usable(false) == null) kick()
+            if (usable(wantUser()) == null) kick()
         } else if (!workActive()) {
             reconnectJob?.cancel()
         }
@@ -192,12 +192,25 @@ class SteamConnection(
 
     /** The offline banner's Retry: try to connect now if there is no usable connection. */
     fun retryNow() {
-        if (usable(false) != null) return
+        if (usable(wantUser()) != null) return
         log("Retry: connecting to Steam now")
         kick()
     }
 
     private fun wanted() = uiActive || workActive()
+
+    /**
+     * What the reconnect loop and Retry aim for: the signed-in session while a usable saved
+     * login exists, otherwise any. So a failed token logon next to a working anonymous
+     * session is retried (with backoff) instead of staying Offline until that one drops.
+     */
+    private fun wantUser() = _hasLogin.value && !loginSetAside
+
+    /** The link as the installed session says, or [otherwise] without a usable one. */
+    private fun linkFromInstalled(otherwise: LinkState) {
+        val l = usable(false)
+        _link.value = if (l != null) LinkState.Up(l.user, l.licenses.size) else otherwise
+    }
 
     // ---- sessions ------------------------------------------------------------------
 
@@ -265,7 +278,7 @@ class SteamConnection(
                     ) {
                         // Set aside: kept on disk, not used again until a sign-in or Retry.
                         if (requireUser) {
-                            _link.value = LinkState.Down
+                            linkFromInstalled(LinkState.Down)
                             throw NotSignedInException(needsLogin.value ?: "Sign in again")
                         }
                         login = null
@@ -279,7 +292,7 @@ class SteamConnection(
                         needsLogin.value = why
                         log("Steam rejected the saved login; it was deleted")
                         if (requireUser) {
-                            _link.value = LinkState.Down
+                            linkFromInstalled(LinkState.Down)
                             throw NotSignedInException(why)
                         }
                         login = null
@@ -304,6 +317,8 @@ class SteamConnection(
                 return l
             } catch (e: CancellationException) {
                 closeQuietly(h)
+                // Nobody goes on connecting: don't leave the link on Connecting.
+                linkFromInstalled(LinkState.Down)
                 throw e
             } catch (e: NotSignedInException) {
                 throw e
@@ -405,9 +420,9 @@ class SteamConnection(
                     delay(d)
                 }
                 if (!wanted()) return@launch
-                if (usable(false) != null) return@launch
+                if (usable(wantUser()) != null) return@launch
                 try {
-                    mutex.withLock { if (usable(false) == null) establish(requireUser = false) }
+                    mutex.withLock { if (usable(wantUser()) == null) establish(requireUser = false) }
                     return@launch
                 } catch (e: CancellationException) {
                     throw e
