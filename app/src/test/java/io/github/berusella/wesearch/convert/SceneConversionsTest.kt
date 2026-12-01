@@ -219,4 +219,50 @@ class SceneConversionsTest {
         assertEquals(listOf("180 - other.mpkg"), out.list()!!.toList())
         assertNull(m.state.value.records[18])
     }
+
+    /** Review 1, C-M4 (app side): the quality sheet's plan never lets an Error out (it runs in a LaunchedEffect). */
+    @Test
+    fun planTurnsErrorsIntoAFailure() {
+        scene(19)
+        val oom = object : ImageDecoder by FakeDecoder() {
+            override fun bounds(data: ByteArray, off: Int, len: Int): Size = throw OutOfMemoryError("Java heap space")
+        }
+        val r = manager(oom).plan(19)
+        assertTrue(r.exceptionOrNull() is weworkshop.mpkg.ConvertException)
+        assertTrue(r.exceptionOrNull()!!.message!!.isNotBlank())
+        val deep = object : ImageDecoder by FakeDecoder() {
+            override fun bounds(data: ByteArray, off: Int, len: Int): Size = throw StackOverflowError()
+        }
+        val r2 = manager(deep).plan(19)
+        assertTrue(r2.exceptionOrNull() is weworkshop.mpkg.ConvertException)
+        assertTrue(manager().plan(19).isSuccess)
+    }
+
+    /** Review 1, B-L2: start and cancel racing with the end of a run never leave a conversion "running". */
+    @Test
+    fun startAndCancelRacingTheEndOfARunNeverLeaveItRunning() {
+        scene(20)
+        scene(21)
+        val m = manager()
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        val other = Thread {
+            while (!stop.get()) {
+                m.cancel(21)
+                m.start(ConvertRequest(21, "B", Quality.ORIGINAL))
+            }
+        }.apply { start() }
+        try {
+            repeat(15) {
+                m.start(ConvertRequest(20, "A", Quality.ORIGINAL))
+                val end = System.currentTimeMillis() + 5_000
+                while (m.state.value.running?.request?.id == 20L && System.currentTimeMillis() < end) Thread.sleep(1)
+            }
+        } finally {
+            stop.set(true)
+            other.join(5_000)
+        }
+        m.cancel(21)
+        waitIdle(m)
+        assertNull(m.state.value.running)
+    }
 }
