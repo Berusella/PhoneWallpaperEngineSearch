@@ -7,6 +7,8 @@ import io.github.berusella.wesearch.logic.Phase
 import io.github.berusella.wesearch.steam.CodeKind
 import io.github.berusella.wesearch.steam.ForegroundStatus
 import io.github.berusella.wesearch.steam.SessionState
+import io.github.berusella.wesearch.steam.bridgeNullGaps
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -31,5 +33,39 @@ class ForegroundStatusTest {
         assertEquals(ForegroundStatus("Downloading", "Item 7 · Connecting to Steam…", null, downloads = true), one)
         // Between two jobs.
         assertEquals("Starting the next download", ForegroundStatus.from(SessionState.SignedIn(1), QueueSummary(null, 2, 3, true, false))!!.text)
+    }
+
+    /** Review 1, A-1: the notification's Cancel stops only what it shows. */
+    @Test
+    fun eachStatusSaysWhatItIsAbout() {
+        val dl = ForegroundStatus.from(SessionState.AwaitingApproval(CodeKind.DEVICE), QueueSummary(null, 1, 2, true, false))!!
+        assertEquals(ForegroundStatus.Kind.DOWNLOADS, dl.kind)
+        // A paused queue (needs sign-in) is not "working": the sign-in shows, and its Cancel is the sign-in's.
+        val signIn = ForegroundStatus.from(SessionState.AwaitingApproval(CodeKind.DEVICE), QueueSummary(null, 1, 4, working = false, paused = true))!!
+        assertEquals(ForegroundStatus.Kind.SIGN_IN, signIn.kind)
+        val conv = ForegroundStatus.converting(
+            io.github.berusella.wesearch.convert.ConversionsState(queued = listOf(io.github.berusella.wesearch.convert.ConvertRequest(5, "Rain", weworkshop.mpkg.Quality.AUTO, auto = true))),
+        )!!
+        assertEquals(ForegroundStatus.Kind.CONVERSION, conv.kind)
+    }
+
+    /** Review 1, B-M2 / A-5: a short null between two pieces of work does not reach the service. */
+    @Test
+    fun shortGapsAreBridged() = kotlinx.coroutines.test.runTest {
+        val a = ForegroundStatus("Downloading", "a", null, downloads = true)
+        val b = ForegroundStatus("Converting for the phone", "b", null, conversion = true)
+        val src = kotlinx.coroutines.flow.MutableStateFlow<ForegroundStatus?>(a)
+        val seen = mutableListOf<ForegroundStatus?>()
+        backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
+            src.bridgeNullGaps(3_000).collect { seen += it }
+        }
+        src.value = null
+        advanceTimeBy(1_000)
+        src.value = b
+        advanceTimeBy(10_000)
+        assertEquals(listOf(a, b), seen)
+        src.value = null
+        advanceTimeBy(3_001)
+        assertEquals(listOf(a, b, null), seen)
     }
 }
