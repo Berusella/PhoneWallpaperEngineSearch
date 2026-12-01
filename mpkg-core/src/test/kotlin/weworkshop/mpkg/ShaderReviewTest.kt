@@ -26,4 +26,44 @@ class ShaderReviewTest {
         val src = "uniform float s;\nvoid main() {\n\tfloat a = max(s, 1.0e-4) * 2;\n}\n"
         assertEquals(src.replace("* 2;", "* 2.0;"), text(patch(src)))
     }
+
+    // C-M2: int variables whose names start with a built-in's name stay int.
+    @Test
+    fun intNamesLikeBuiltinsStayInt() {
+        val src = "void main() {\n\tint steps = 8;\n\tint mode = 1;\n\tint maxIter = 4;\n\tint i = 0;\n" +
+            "\tfloat t = float(i) / float(steps - 1);\n\tif (mode == 1) { t = 0.5; }\n\tif (i == maxIter - 1) { t = 1.0; }\n" +
+            "\tint idx = steps * 2;\n\tint q = steps + 1;\n}\n"
+        val r = patch(src)
+        assertEquals(src, text(r))
+        assertEquals(0, r.edits)
+    }
+
+    @Test
+    fun undeclaredNamesOnlyCountWhenTheyAreBuiltins() {
+        // maxSteps comes from a #define (an int); max( is the built-in.
+        val src = "#define maxSteps 64\nuniform float s;\nvoid main() {\n\tint i = 0;\n\tfloat t = float(maxSteps - 1);\n\tfloat u = max(s, 0.5) * 2;\n}\n"
+        assertEquals(src.replace("* 2;", "* 2.0;"), text(patch(src)))
+    }
+
+    @Test
+    fun intDeclarationInitialiserStaysInt() {
+        // The type table is file-wide and `n` is a float parameter first, but this target is an int.
+        val src = "float halve(float n) { return n * 0.5; }\nvoid main() {\n\tint n = 4;\n\tint k = n * 2;\n}\n"
+        val r = patch(src)
+        assertEquals(src, text(r))
+    }
+
+    @Test
+    fun declarationsInBlockCommentsAreIgnored() {
+        val src = "/*\nfloat k;\n*/\nvoid main() {\n\tint k = 3;\n\tint j = k + 1;\n\tint m = k * 2;\n}\n"
+        val r = patch(src)
+        assertEquals(src, text(r))
+    }
+
+    @Test
+    fun floatVariablesStillGetTheirPoint() {
+        val src = "uniform float feather;\nvoid main() {\n\tfloat c = feather * 2;\n\tvec2 v = vec2(feather, 1);\n\tfloat m = mix(feather, 0, 0.5);\n}\n"
+        val out = text(patch(src))
+        assertEquals(src.replace("feather * 2;", "feather * 2.0;").replace("mix(feather, 0, 0.5)", "mix(feather, 0.0, 0.5)"), out)
+    }
 }
