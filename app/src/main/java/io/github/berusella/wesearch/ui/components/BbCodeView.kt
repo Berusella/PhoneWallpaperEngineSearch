@@ -68,8 +68,41 @@ sealed interface BbBlock {
 object BbRender {
     private val linkStyles = TextLinkStyles(style = SpanStyle(color = WeColors.accent, textDecoration = TextDecoration.Underline))
 
+    /**
+     * At most this many blocks and list items are drawn in all (the whole description is
+     * composed at once, also while collapsed); the rest is replaced by [TRUNCATED_NOTE].
+     */
+    const val MAX_RENDERED = 400
+
+    const val TRUNCATED_NOTE = "The rest of the description is too long to show here."
+
+    private class Budget(var left: Int = MAX_RENDERED) {
+        var cut = false
+
+        /** Takes one unit; false (and marks the cut) when none is left. */
+        fun take(): Boolean {
+            if (left <= 0) {
+                cut = true
+                return false
+            }
+            left--
+            return true
+        }
+    }
+
     fun blocks(nodes: List<BbNode>, onOpenUrl: (String) -> Unit): List<BbBlock> {
-        val out = mutableListOf<BbBlock>()
+        val budget = Budget()
+        val out = blocks(nodes, onOpenUrl, budget)
+        if (budget.cut) out += BbBlock.Para(AnnotatedString(TRUNCATED_NOTE))
+        return out
+    }
+
+    private fun blocks(nodes: List<BbNode>, onOpenUrl: (String) -> Unit, budget: Budget): MutableList<BbBlock> {
+        // Each single block added here takes one unit; lists from a recursive call arrive through
+        // addAll, which bypasses add, because their blocks were counted inside that call.
+        val out = object : ArrayList<BbBlock>() {
+            override fun add(element: BbBlock): Boolean = if (budget.take()) super.add(element) else false
+        }
         val inline = mutableListOf<BbNode>()
         fun flush() {
             val trimmed = inline.dropWhile { it == BbNode.Break }.dropLastWhile { it == BbNode.Break }
@@ -84,7 +117,7 @@ object BbRender {
                 is BbNode.Text, BbNode.Break -> inline += n
                 is BbNode.Span, is BbNode.Link -> if (hasBlock(n)) {
                     flush()
-                    out += blocks(BbCode.children(n).orEmpty(), onOpenUrl)
+                    out += blocks(BbCode.children(n).orEmpty(), onOpenUrl, budget)
                 } else {
                     inline += n
                 }
@@ -97,10 +130,11 @@ object BbRender {
                     flush()
                     val items = mutableListOf<BbBlock.ListBlock.Item>()
                     for (c in n.children) {
+                        if (!budget.take()) break
                         if (c is BbNode.ListItem) {
-                            items += BbBlock.ListBlock.Item(true, blocks(c.children, onOpenUrl))
+                            items += BbBlock.ListBlock.Item(true, blocks(c.children, onOpenUrl, budget))
                         } else {
-                            val b = blocks(listOf(c), onOpenUrl)
+                            val b = blocks(listOf(c), onOpenUrl, budget)
                             if (b.isNotEmpty()) items += BbBlock.ListBlock.Item(false, b)
                         }
                     }
@@ -108,15 +142,15 @@ object BbRender {
                 }
                 is BbNode.ListItem -> {
                     flush()
-                    out += BbBlock.ListBlock(false, listOf(BbBlock.ListBlock.Item(true, blocks(n.children, onOpenUrl))))
+                    out += BbBlock.ListBlock(false, listOf(BbBlock.ListBlock.Item(true, blocks(n.children, onOpenUrl, budget))))
                 }
                 is BbNode.Quote -> {
                     flush()
-                    out += BbBlock.Quote(blocks(n.children, onOpenUrl))
+                    out += BbBlock.Quote(blocks(n.children, onOpenUrl, budget))
                 }
                 is BbNode.Spoiler -> {
                     flush()
-                    out += BbBlock.Spoiler(blocks(n.children, onOpenUrl))
+                    out += BbBlock.Spoiler(blocks(n.children, onOpenUrl, budget))
                 }
                 is BbNode.Code -> {
                     flush()

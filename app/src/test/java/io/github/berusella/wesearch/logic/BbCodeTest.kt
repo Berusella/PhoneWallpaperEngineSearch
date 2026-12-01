@@ -232,4 +232,28 @@ class BbCodeTest {
         assertEquals(2, nodes.count { it is BbNode.Heading })
         assertTrue(BbCode.plainText(nodes).endsWith("- Retro\n- Neon"))
     }
+
+    // ---- review D-L3: hostile descriptions ------------------------------------------------
+
+    @Test
+    fun aTagArgumentLongerThanTheCapIsText() {
+        val ok = "https://example.com/" + "a".repeat(BbCode.MAX_TAG_ARG - 20)
+        assertEquals(listOf(ok), links("[url=$ok]x[/url]"))
+        val long = "https://example.com/" + "a".repeat(BbCode.MAX_TAG_ARG)
+        // Not a tag: the text stays, and the bare address in it is an ordinary autolink whose
+        // label is the address itself.
+        assertEquals(listOf(long), links("[url=$long]x[/url]"))
+        assertEquals("[url=$long]x", text("[url=$long]x[/url]"))
+    }
+
+    @Test
+    fun repeatedUnclosedTagArgumentsParseQuickly() {
+        val hostile = "[a=".repeat(6666) // 20,000 characters, the input cap
+        BbCode.parse(hostile) // warm-up
+        val t0 = System.nanoTime()
+        val nodes = BbCode.parse(hostile)
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        assertEquals(hostile.length, BbCode.plainText(nodes).length)
+        assertTrue("took $ms ms", ms < 1_000)
+    }
 }
