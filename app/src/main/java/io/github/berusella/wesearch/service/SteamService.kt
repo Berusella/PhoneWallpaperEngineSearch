@@ -89,6 +89,9 @@ class SteamService : Service() {
         } catch (e: Exception) {
             AppLog.e("Could not stop the work at the time limit", e)
         }
+        // A status update still on its way to the main thread must not post the notification again
+        // once the service is going (nothing would remove it): the next start sets this again.
+        shown = false
         // Whatever happened above: a service that does not stop within seconds ends the app.
         stopSelf()
     }

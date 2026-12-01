@@ -612,6 +612,26 @@ class SteamConnectionTest {
         assertTrue(secrets.isEmpty())
     }
 
+    /** 2A-L2: cancelled before the coroutine body ran, the attempt is still ended: flags, step, password. */
+    @Test
+    fun aSignInCancelledBeforeItsBodyRanIsEndedCleanly() = runTest {
+        val steam = FakeSteam()
+        val c = connection(steam)
+        val pw = "pw".toCharArray()
+        c.signIn("acc", pw, preferCode = false)
+        assertTrue(c.signingIn.value)
+        c.cancelSignIn() // the scheduler has not run anything yet
+        runCurrent()
+        assertFalse(c.signingIn.value)
+        assertTrue(pw.all { it == '\u0000' })
+        assertTrue(steam.handles.isEmpty()) // the body never ran
+        assertEquals(SessionState.SignedOut("Sign-in cancelled."), c.account.value)
+        // The next attempt is not blocked.
+        c.signIn("acc", "pw".toCharArray(), preferCode = false)
+        advanceUntilIdle()
+        assertEquals(ConnState.SignedIn(0), c.state.value)
+    }
+
     @Test
     fun aSessionThatCanNotBeCreatedEndsTheSignInCleanly() = runTest {
         val steam = FakeSteam()

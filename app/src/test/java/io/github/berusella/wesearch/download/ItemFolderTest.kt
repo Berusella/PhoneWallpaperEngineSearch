@@ -248,6 +248,18 @@ class ItemFolderTest {
         assertTrue(d.exists())
     }
 
+    /** The folder is swapped for a link after open(): delete's own check refuses, and the target stays. */
+    @Test
+    fun deleteRefusesAFolderSwappedForASymlinkAfterOpen() {
+        val outside = tmp.newFolder("swapTarget")
+        val keep = File(outside, "keep.txt").apply { writeText("keep me") }
+        val f = open(61)
+        Files.createSymbolicLink(File(root, "61").toPath(), outside.toPath())
+        assertTrue(f.delete(null) is ItemFolder.DeleteResult.Refused)
+        assertEquals("keep me", keep.readText())
+        assertTrue(Files.isSymbolicLink(File(root, "61").toPath()))
+    }
+
     @Test
     fun deleteNeverFollowsASymlinkInsideTheFolder() {
         val outside = tmp.newFolder("outside")

@@ -52,6 +52,19 @@ class DownloadFailuresTest {
         assertEquals(Result.Failed(b), kind(b))
     }
 
+    /** JavaSteam's own local failures carry a file path; a path that spells an EResult must not decide the kind. */
+    @Test
+    fun localFailuresWithAPathAreFailed() {
+        listOf(
+            "Failed to allocate file /x/FileNotFound/scene.pkg: No space left on device",
+            "Failed to resize file to expected size /x/AccessDenied.html: No space left on device",
+            "Error downloading item 431960: Failed to allocate file /x/FileNotFound.html: No space left on device",
+            "Error writing file: /x/AccessDenied.pkg (No space left on device)",
+        ).forEach { assertEquals(it, Result.Failed(it), kind(it)) }
+        val e = DepotDownloaderException("Failed to allocate file /x/FileNotFound.html: No space left on device")
+        assertEquals(Result.Failed("DepotDownloaderException: ${e.message}"), DownloadFailures.of(e))
+    }
+
     @Test
     fun exceptions() {
         assertEquals(
