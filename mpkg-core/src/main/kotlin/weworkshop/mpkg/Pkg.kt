@@ -90,6 +90,15 @@ object PkgFormat {
         return b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
     }
 
+    /**
+     * An entry name that must not go into a package: empty, absolute (`/x`, `\x`, `C:x`), with a
+     * `..` segment, or with a NUL. The converter never uses names as paths, but the importing app might.
+     */
+    fun unsafeName(name: String): Boolean =
+        name.isEmpty() || '\u0000' in name || name[0] == '/' || name[0] == '\\' ||
+            (name.length >= 2 && name[1] == ':' && name[0].isLetter()) ||
+            name.split('/', '\\').any { it == ".." }
+
     /** Lower-case extension of an entry name ("" when none). */
     fun extension(name: String): String {
         val lower = name.lowercase(Locale.ROOT)

@@ -218,6 +218,7 @@ object SceneConverter {
             var scene = false
             for (e in p.entries) {
                 checkCancelled()
+                if (PkgFormat.unsafeName(e.name)) throw ConvertException("scene.pkg has an entry with an unsafe name (${printableName(e.name)}). Nothing was written.")
                 val ext = PkgFormat.extension(e.name)
                 if (e.name.lowercase(Locale.ROOT) == "scene.json") scene = true
                 if (ext in AUDIO_EXT) audio += e.name
@@ -439,6 +440,8 @@ object SceneConverter {
             note("source ${p.version} entries=${p.entries.size}")
             for (e in p.entries) {
                 check()
+                // Also here: the plan may have been made from an earlier state of the file.
+                if (PkgFormat.unsafeName(e.name)) throw ConvertException("scene.pkg has an entry with an unsafe name (${printableName(e.name)}). Nothing was written.")
                 val lower = e.name.lowercase(Locale.ROOT)
                 names += lower
                 val ext = PkgFormat.extension(e.name)
@@ -615,6 +618,8 @@ object SceneConverter {
         if (heavyNote) notes += HeavyShader.NOTE
         return Entries(outs, notes, log, largest)
     }
+
+    private fun printableName(n: String) = n.take(60).map { if (it < ' ' || it == '\u007f') '?' else it }.joinToString("")
 
     private fun planned(pl: ScenePlan, name: String): Size? = pl.textures.firstOrNull { it.name == name }?.size
 

@@ -150,6 +150,22 @@ class HostileInputTest {
         assertTrue(20L * big.size > SceneConverter.MAX_JSON_CACHE)
     }
 
+    // C-L10
+    @Test
+    fun unsafeEntryNamesAreRefused() {
+        for (bad in listOf("../../evil.txt", "a/../b.txt", "/abs.txt", "\\abs.txt", "C:evil.txt", "a\\..\\b", "nul\u0000.txt", "")) {
+            assertTrue(bad, PkgFormat.unsafeName(bad))
+            val dir = Fixtures.sceneDir(tmp.newFolder(), extraTex = listOf(bad to ByteArray(3)))
+            try {
+                SceneConverter.plan(dir, decoder)
+                fail("planned with $bad")
+            } catch (e: ConvertException) {
+                assertTrue(e.message, e.message!!.contains("unsafe name"))
+            }
+        }
+        for (ok in listOf("materials/a.tex", "shaders/workshop/123/effects/x.frag", "a..b.txt", ".hidden", "scene.json")) assertTrue(ok, !PkgFormat.unsafeName(ok))
+    }
+
     @Test
     fun outOfMemoryWhileReadingATextureBecomesAPlainError() {
         val dir = Fixtures.sceneDir(tmp.newFolder("src"))
