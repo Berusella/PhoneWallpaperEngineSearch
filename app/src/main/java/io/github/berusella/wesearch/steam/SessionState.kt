@@ -1,5 +1,17 @@
 package io.github.berusella.wesearch.steam
 
+import kotlinx.coroutines.flow.transformLatest
+
+/**
+ * Passes values on, except that a null is held back for [ms] and dropped when a non-null value
+ * arrives in that time: a short gap between two pieces of work keeps the foreground service.
+ */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+fun <T : Any> kotlinx.coroutines.flow.Flow<T?>.bridgeNullGaps(ms: Long): kotlinx.coroutines.flow.Flow<T?> = transformLatest { v ->
+    if (v == null) kotlinx.coroutines.delay(ms)
+    emit(v)
+}
+
 /** What the Steam part of the screen shows. */
 sealed interface SessionState {
     /** No usable login. [notice] explains why, e.g. after a failed sign-in. */
@@ -26,17 +38,34 @@ sealed interface SessionState {
 enum class CodeKind { DEVICE, EMAIL }
 
 /** The foreground notification, or null when nothing needs to stay alive. */
-data class ForegroundStatus(val title: String, val text: String, val fraction: Float?, val downloads: Boolean = false) {
+data class ForegroundStatus(
+    val title: String,
+    val text: String,
+    val fraction: Float?,
+    val downloads: Boolean = false,
+    val conversion: Boolean = false,
+) {
+    /** What the notification is about, and so what its Cancel button stops (review 1, A-1). */
+    enum class Kind { DOWNLOADS, SIGN_IN, CONVERSION }
+
+    val kind: Kind get() = when {
+        downloads -> Kind.DOWNLOADS
+        conversion -> Kind.CONVERSION
+        else -> Kind.SIGN_IN
+    }
+
     companion object {
         /** A Scene conversion runs or waits: "Converting for the phone", "<title> · texture 3 of 6". */
         fun converting(c: io.github.berusella.wesearch.convert.ConversionsState): ForegroundStatus? {
             val r = c.running
             if (r == null) {
                 val next = c.queued.firstOrNull() ?: return null
-                return ForegroundStatus("Converting for the phone", "${next.title.ifBlank { "Item ${next.id}" }} · waiting", null)
+                return ForegroundStatus("Converting for the phone", "${next.title.ifBlank { "Item ${next.id}" }} · waiting", null, conversion = true)
             }
             val name = r.request.title.ifBlank { "Item ${r.request.id}" }
-            return ForegroundStatus("Converting for the phone", "$name · ${if (r.cancelling) "cancelling" else r.progress.text}", r.progress.fraction)
+            return ForegroundStatus(
+                "Converting for the phone", "$name · ${if (r.cancelling) "cancelling" else r.progress.text}", r.progress.fraction, conversion = true,
+            )
         }
 
         /**

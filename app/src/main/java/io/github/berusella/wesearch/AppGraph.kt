@@ -43,6 +43,7 @@ import io.github.berusella.wesearch.steam.LinkState
 import io.github.berusella.wesearch.steam.SteamConnection
 import io.github.berusella.wesearch.steam.SteamSessionHandle
 import io.github.berusella.wesearch.steam.TokenStore
+import io.github.berusella.wesearch.steam.bridgeNullGaps
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -199,9 +200,15 @@ class AppGraph(private val context: Context) {
             Banners.global(n.reach, tokenRejected = c is ConnState.NeedsLogin, signingIn = c is ConnState.SigningIn)
         }.stateIn(scope, SharingStarted.Eagerly, null)
 
-    /** Non-null while something must survive in the background; drives the notification. */
+    /**
+     * Non-null while something must survive in the background; drives the notification. A null
+     * shorter than [FOREGROUND_GAP_MS] is bridged: between the last download and its automatic
+     * conversion, or a sign-in and the queue resuming, the service must not stop, because Android
+     * 12+ refuses to start it again from the background (review 1, B-M2 / A-5).
+     */
     val foreground: StateFlow<ForegroundStatus?> =
         combine(connection.account, queue.summary, conversions.state) { s, q, c -> ForegroundStatus.from(s, q) ?: ForegroundStatus.converting(c) }
+            .bridgeNullGaps(FOREGROUND_GAP_MS)
             .stateIn(scope, SharingStarted.Eagerly, null)
 
     private var started = false
@@ -262,10 +269,18 @@ class AppGraph(private val context: Context) {
         connection.signOut()
     }
 
-    fun cancelAll() {
-        connection.cancelSignIn()
-        queue.cancelAll()
-        conversions.cancelAll()
+    /** The notification's Cancel: stops only what the notification showed (review 1, A-1). */
+    fun cancelFromNotification(kind: ForegroundStatus.Kind) {
+        when (kind) {
+            ForegroundStatus.Kind.DOWNLOADS -> queue.cancelAll()
+            ForegroundStatus.Kind.SIGN_IN -> connection.cancelSignIn()
+            ForegroundStatus.Kind.CONVERSION -> conversions.cancelAll()
+        }
+    }
+
+    /** The activity started: (re)starts the foreground service while work exists, e.g. after Android refused a start from the background (A-5). */
+    fun ensureService() {
+        if (foreground.value != null) startService()
     }
 
     /**
@@ -390,6 +405,7 @@ class AppGraph(private val context: Context) {
 
     companion object {
         const val NETWORK_LOST_DELAY_MS = 2_000L
+        const val FOREGROUND_GAP_MS = 3_000L
         const val MPKG_FOLDER = "WE-Mpkg"
     }
 

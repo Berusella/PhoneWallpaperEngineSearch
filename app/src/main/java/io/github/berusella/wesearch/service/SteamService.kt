@@ -43,8 +43,12 @@ class SteamService : Service() {
         val repo = (application as WeApp).graph
         lastStartId = startId
         if (intent?.action == ACTION_CANCEL) {
-            AppLog.i("Cancel all tapped in the notification")
-            repo.cancelAll()
+            // Only what the notification was about when it was tapped: Cancel on "Signing in" must not
+            // also cancel queued downloads or a conversion (review 1, A-1).
+            val kind = intent.getStringExtra(EXTRA_KIND)?.let { k -> ForegroundStatus.Kind.entries.firstOrNull { it.name == k } }
+                ?: repo.foreground.value?.kind
+            AppLog.i("Cancel tapped in the notification (${kind?.name?.lowercase() ?: "nothing to cancel"})")
+            if (kind != null) repo.cancelFromNotification(kind)
         }
         // startForeground must be called for every startForegroundService, even if the work
         // already finished; the watcher below then stops the service right away.
@@ -72,6 +76,12 @@ class SteamService : Service() {
                     }
                 }
             }
+        }
+        // The watcher only reacts to changes: if the work ended before this (newer) request arrived, its
+        // stopSelf was refused and nothing would ever stop the "Finishing" notification (review 1, A-6).
+        if (repo.foreground.value == null) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
         }
         return START_NOT_STICKY
     }
@@ -111,7 +121,7 @@ class SteamService : Service() {
         )
         val cancel = PendingIntent.getService(
             this, 1,
-            Intent(this, SteamService::class.java).setAction(ACTION_CANCEL),
+            Intent(this, SteamService::class.java).setAction(ACTION_CANCEL).putExtra(EXTRA_KIND, st.kind.name),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val b = NotificationCompat.Builder(this, WeApp.CHANNEL_WORK)
@@ -131,5 +141,6 @@ class SteamService : Service() {
     companion object {
         private const val NOTIFICATION_ID = 1
         private const val ACTION_CANCEL = "io.github.berusella.wesearch.CANCEL"
+        private const val EXTRA_KIND = "io.github.berusella.wesearch.KIND"
     }
 }
