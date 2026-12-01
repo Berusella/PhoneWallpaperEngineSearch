@@ -3,7 +3,9 @@ package weworkshop.cli
 import weworkshop.mpkg.DecodedImage
 import weworkshop.mpkg.ImageDecoder
 import weworkshop.mpkg.Size
+import java.awt.color.ColorSpace
 import java.awt.image.BufferedImage
+import java.awt.image.ComponentColorModel
 import java.awt.image.DataBufferByte
 import java.io.ByteArrayInputStream
 import java.io.IOException
@@ -41,6 +43,18 @@ class BufferedImageRows(private val bi: BufferedImage) : DecodedImage {
     override val width: Int = bi.width
     override val height: Int = bi.height
     private val row = IntArray(width)
+    private val gray: Boolean = bi.colorModel.let { cm ->
+        cm is ComponentColorModel && cm.colorSpace.type == ColorSpace.TYPE_GRAY && !cm.isAlphaPremultiplied &&
+            bi.raster.numBands in 1..2 && cm.getComponentSize(0) in 1..16
+    }
+    private val bits: Int = bi.colorModel.getComponentSize(0)
+
+    /** A [bits]-bit sample as 0..255 (16-bit: the high byte). */
+    private fun to8(v: Int): Int = when {
+        bits == 8 -> v
+        bits > 8 -> v ushr (bits - 8)
+        else -> v * 255 / ((1 shl bits) - 1)
+    }
 
     override fun readRow(y: Int, count: Int, dst: ByteArray, dstOff: Int) {
         val type = bi.type
@@ -61,6 +75,19 @@ class BufferedImageRows(private val bi: BufferedImage) : DecodedImage {
             repeat(count) {
                 dst[o] = d[s + 2]; dst[o + 1] = d[s + 1]; dst[o + 2] = d[s]; dst[o + 3] = 255.toByte()
                 s += 3; o += 4
+            }
+        } else if (gray) {
+            // Gray (and gray + alpha) PNG and JPEG: the samples as they are. getRGB would treat the
+            // gray as linear and brighten it (128 became 188); BitmapFactory in the app doesn't.
+            val r = bi.raster
+            val bands = r.numBands
+            val px = r.getPixels(0, y, count, 1, null as IntArray?)
+            var o = dstOff
+            for (x in 0 until count) {
+                val g = to8(px[x * bands]).toByte()
+                dst[o] = g; dst[o + 1] = g; dst[o + 2] = g
+                dst[o + 3] = (if (bands == 2) to8(px[x * bands + 1]) else 255).toByte()
+                o += 4
             }
         } else {
             // Anything else: getRGB gives non-premultiplied sRGB ARGB.
