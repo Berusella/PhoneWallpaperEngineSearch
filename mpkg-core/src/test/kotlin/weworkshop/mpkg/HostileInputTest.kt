@@ -166,6 +166,22 @@ class HostileInputTest {
         for (ok in listOf("materials/a.tex", "shaders/workshop/123/effects/x.frag", "a..b.txt", ".hidden", "scene.json")) assertTrue(ok, !PkgFormat.unsafeName(ok))
     }
 
+    // C-L6
+    @Test
+    fun theWorkFolderKeepsFilesThatAreNotTheConvertersOwn() {
+        val work = tmp.newFolder("mywork")
+        val keep = mapOf("firmware.bin" to "f", "000.bin" to "zero", "notes.txt" to "n")
+        for ((n, v) in keep) File(work, n).writeText(v)
+        val dir = Fixtures.sceneDir(tmp.newFolder("src"))
+        SceneConverter.convert(dir, File(tmp.root, "o.mpkg"), work, ConvertOptions(decodedOnHeap = true), decoder)
+        assertEquals(keep.keys, work.list()!!.toSet())
+        for ((n, v) in keep) assertEquals(v, File(work, n).readText())
+        // An empty work folder is removed afterwards, as before.
+        val empty = File(tmp.root, "w2")
+        SceneConverter.convert(dir, File(tmp.root, "o2.mpkg"), empty, ConvertOptions(decodedOnHeap = true), decoder)
+        assertTrue(!empty.exists())
+    }
+
     @Test
     fun outOfMemoryWhileReadingATextureBecomesAPlainError() {
         val dir = Fixtures.sceneDir(tmp.newFolder("src"))
