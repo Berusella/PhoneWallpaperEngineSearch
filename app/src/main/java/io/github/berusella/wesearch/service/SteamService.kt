@@ -84,7 +84,12 @@ class SteamService : Service() {
 
     /** Android 15+ time limit for dataSync services: the work stops, and the service must stop within seconds. */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        graph.work.timeLimitReached()
+        try {
+            graph.work.timeLimitReached()
+        } catch (e: Exception) {
+            AppLog.e("Could not stop the work at the time limit", e)
+        }
+        // Whatever happened above: a service that does not stop within seconds ends the app.
         stopSelf()
     }
 

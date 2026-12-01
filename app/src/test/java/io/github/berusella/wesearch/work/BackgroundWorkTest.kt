@@ -27,6 +27,7 @@ import weworkshop.mpkg.Quality
 import java.io.File
 
 /** Background work driven through its interface, with a fake keep-alive and fake workers. */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class BackgroundWorkTest {
     @get:Rule
     val tmp = TemporaryFolder()
