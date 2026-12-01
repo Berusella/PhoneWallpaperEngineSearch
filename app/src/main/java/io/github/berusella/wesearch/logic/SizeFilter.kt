@@ -51,11 +51,22 @@ object SizeFilter {
         data class Invalid(val message: String) : Parsed
     }
 
+    const val THOUSANDS_MESSAGE = "For a thousand, type 1000 without a separator. For decimals, type 1 or 1.5."
+
+    /** "1,000", "1.000", "12,500": a separator before exactly three digits after 1 to 3 digits. */
+    private val AMBIGUOUS = Regex("""[1-9]\d{0,2}[.,]\d{3}""")
+
     /**
      * The field's text: empty is no limit; a number above 0 with at most three decimals (a
      * comma works as the decimal point) is a limit; anything else gets a plain message.
+     *
+     * A point or comma is always the decimal point, never a thousands separator. Because
+     * "1,000" or "1.000" usually means a thousand, a separator followed by exactly three digits
+     * after a whole part of 1 to 3 digits is refused with [THOUSANDS_MESSAGE] rather than read
+     * as 1 MB (review D-L11). "0.125" and "1.25" are fine.
      */
     fun parse(text: String): Parsed {
+        if (AMBIGUOUS.matches(text.trim())) return Parsed.Invalid(THOUSANDS_MESSAGE)
         val t = text.trim().replace(',', '.')
         if (t.isEmpty()) return Parsed.Empty
         if (t.startsWith("-")) return Parsed.Invalid("Enter a size above 0 MB.")

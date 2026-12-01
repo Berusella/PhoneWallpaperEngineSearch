@@ -63,7 +63,7 @@ class SizeFilterTest {
         assertEquals(Parsed.Value(5.0), SizeFilter.parse("5."))
         assertEquals(Parsed.Value(0.001), SizeFilter.parse("0.001"))
         assertEquals(Parsed.Value(1_000_000.0), SizeFilter.parse("1000000"))
-        assertEquals(Parsed.Value(2.5), SizeFilter.parse("2.500"))
+        assertEquals(Parsed.Value(2.5), SizeFilter.parse("2.50"))
         for (bad in listOf("0", "0.0", "-5", "-0.5", "abc", "5MB", "1.2.3", ".", "0.0001", "1000001", "1e3")) {
             assertTrue(bad, SizeFilter.parse(bad) is Parsed.Invalid)
         }
@@ -183,5 +183,20 @@ class SizeFilterTest {
         )
         assertEquals("1 matches the other filters · 1 larger item hidden", countText(BrowseResults(total = 1, maxSizeMb = 5.0, hidden = 1), up))
         assertEquals("4.8k results", countText(BrowseResults(total = 4812, hidden = 3), up))
+    }
+
+    @Test
+    fun thousandsSeparatorsAreRefusedNotReadAsDecimals() { // review D-L11
+        for (t in listOf("1,000", "1.000", "12,500", "250.000", " 1,000 ", "2.500")) {
+            assertEquals(t, Parsed.Invalid(SizeFilter.THOUSANDS_MESSAGE), SizeFilter.parse(t))
+        }
+        // Real decimals still work, also with three places after a zero.
+        assertEquals(Parsed.Value(0.125), SizeFilter.parse("0,125"))
+        assertEquals(Parsed.Value(0.5), SizeFilter.parse("0.500"))
+        assertEquals(Parsed.Value(1.25), SizeFilter.parse("1,25"))
+        assertEquals(Parsed.Value(1000.0), SizeFilter.parse("1000"))
+        assertEquals(Parsed.Value(1000.5), SizeFilter.parse("1000.5"))
+        // Four digits before the separator can't be a thousands group of this kind.
+        assertEquals(Parsed.Value(1000.125), SizeFilter.parse("1000.125"))
     }
 }

@@ -485,7 +485,7 @@ private fun SizeSection(maxMb: Double?, onMaxSize: (Double?) -> Unit) {
         HorizontalDivider(thickness = WeSpacing.hairline, color = WeColors.line, modifier = Modifier.padding(top = WeSpacing.row))
         SectionTitle("File size")
         Note(
-            "Larger items are left out as results load. Items without a size stay. Empty means no limit.",
+            "Larger items are left out as results load. Items without a size stay. Empty means no limit. A point or comma is a decimal point: type 1000, not 1,000.",
             Modifier.padding(start = WeSpacing.section, end = WeSpacing.section, bottom = WeSpacing.gutter),
         )
         SizeField(
