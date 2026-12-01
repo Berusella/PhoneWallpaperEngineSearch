@@ -71,6 +71,8 @@ import io.github.berusella.wesearch.ui.components.WarningNote
 import io.github.berusella.wesearch.ui.components.WeButton
 import io.github.berusella.wesearch.ui.components.WeButtonKind
 import io.github.berusella.wesearch.ui.components.WeIcons
+import io.github.berusella.wesearch.logic.LinkDecision
+import io.github.berusella.wesearch.logic.LinkSafety
 import io.github.berusella.wesearch.ui.filters.DialogButtons
 import io.github.berusella.wesearch.ui.filters.DialogCard
 import io.github.berusella.wesearch.ui.filters.DialogTitle
@@ -467,6 +469,30 @@ private fun Tags(tags: List<String>, onTag: (String) -> Unit, pad: Modifier) {
     }
 }
 
+const val LINK_CONFIRM_TAG = "link-confirm"
+
+/**
+ * Asked before a description link that leaves Steam opens: the real host in large type (what
+ * the label said doesn't matter), the full address below it, Cancel and Open.
+ */
+@Composable
+fun LinkConfirmDialog(host: String, url: String, onDismiss: () -> Unit, onOpen: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        DialogCard(Modifier.padding(horizontal = WeSpacing.section).testTag(LINK_CONFIRM_TAG)) {
+            DialogTitle("Open a link outside Steam?")
+            Text("This link goes to", style = WeType.body, color = WeColors.text2, modifier = Modifier.padding(end = WeSpacing.gutter))
+            Text(host, style = WeType.strong, color = WeColors.text, modifier = Modifier.padding(end = WeSpacing.gutter))
+            Text(
+                if (url.length > 200) url.take(200) + "\u2026" else url,
+                style = WeType.mono, color = WeColors.text2, maxLines = 4, modifier = Modifier.padding(end = WeSpacing.gutter),
+            )
+            DialogButtons(onCancel = onDismiss) {
+                WeButton("Open", onClick = onOpen, kind = WeButtonKind.PRIMARY)
+            }
+        }
+    }
+}
+
 /** Descriptions up to this many characters are parsed in composition; longer ones on Dispatchers.Default. */
 private const val INLINE_PARSE_MAX = 2_000
 
@@ -484,14 +510,38 @@ private fun Description(ui: DetailUi, onOpenUrl: (String) -> Unit, initialExpand
                 // Long descriptions are parsed off the main thread (a hostile one costs regex
                 // time); short ones right away, so the screen doesn't flash a skeleton.
                 val open by rememberUpdatedState(onOpenUrl)
+                // A link that leaves Steam (or whose label shows another address) asks first.
+                val pending = remember { mutableStateOf<LinkDecision.Confirm?>(null) }
+                val pendingUrl = remember { mutableStateOf("") }
+                val onLink: (String, String) -> Unit = { url, label ->
+                    when (val d = LinkSafety.decide(url, label)) {
+                        LinkDecision.Open -> open(url)
+                        is LinkDecision.Confirm -> {
+                            pendingUrl.value = url
+                            pending.value = d
+                        }
+                        LinkDecision.Refuse -> Unit
+                    }
+                }
                 val parsed = remember(text) {
-                    mutableStateOf(if (text.length <= INLINE_PARSE_MAX) BbRender.blocks(BbCode.parse(text)) { open(it) } else null)
+                    mutableStateOf(if (text.length <= INLINE_PARSE_MAX) BbRender.blocks(BbCode.parse(text), onLink) else null)
                 }
                 LaunchedEffect(text) {
-                    if (parsed.value == null) parsed.value = withContext(Dispatchers.Default) { BbRender.blocks(BbCode.parse(text)) { open(it) } }
+                    if (parsed.value == null) parsed.value = withContext(Dispatchers.Default) { BbRender.blocks(BbCode.parse(text), onLink) }
                 }
                 val b = parsed.value
                 if (b == null) SkeletonLines(4) else Collapsible(b, initialExpanded, Modifier.testTag(DETAIL_DESCRIPTION_LOADED_TAG))
+                pending.value?.let { c ->
+                    LinkConfirmDialog(
+                        host = c.host,
+                        url = pendingUrl.value,
+                        onDismiss = { pending.value = null },
+                        onOpen = {
+                            pending.value = null
+                            open(pendingUrl.value)
+                        },
+                    )
+                }
             }
         }
     }

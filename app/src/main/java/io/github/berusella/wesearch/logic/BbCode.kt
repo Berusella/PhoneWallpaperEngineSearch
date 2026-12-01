@@ -71,13 +71,20 @@ object BbCode {
     private val STRIPPED = setOf("table", "tr", "td", "th", "expand", "nolink")
     private val KNOWN = INLINE.keys + BLOCK + setOf("url", "img", "code", "noparse", "hr", "previewyoutube") + STRIPPED
 
-    /** [raw] if it is a plain http(s) URL (one pair of surrounding quotes allowed), else null. */
+    /**
+     * [raw] if it is a plain http(s) URL (one pair of surrounding quotes allowed), else null. Also
+     * refused: Unicode spaces, controls and format characters (bidi overrides) anywhere, userinfo
+     * ("https://steamcommunity.com@evil.example/") and a host that isn't plain ASCII
+     * ([LinkSafety.host]).
+     */
     fun safeUrl(raw: String?): String? {
         if (raw == null) return null
         var u = raw.trim()
         if (u.startsWith('"') || u.startsWith('\'')) u = u.substring(1)
         if (u.endsWith('"') || u.endsWith('\'')) u = u.dropLast(1)
-        return if (URL.matches(u)) u else null
+        if (!URL.matches(u)) return null
+        if (u.any { Character.isSpaceChar(it) || Character.isISOControl(it) || Character.getType(it) == Character.FORMAT.toInt() }) return null
+        return if (LinkSafety.host(u) != null) u else null
     }
 
     fun youtubeUrl(id: String?): String? =

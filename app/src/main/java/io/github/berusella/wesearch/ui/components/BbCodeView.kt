@@ -62,7 +62,8 @@ sealed interface BbBlock {
 
 /**
  * BBCode node tree -> blocks for Compose. Links become [LinkAnnotation.Url] whose click goes to
- * [onOpenUrl] (the activity opens it with ACTION_VIEW after checking it again); a URL that
+ * [onOpenUrl] with the link's visible label (the detail screen decides with [io.github.berusella.wesearch.logic.LinkSafety]
+ * whether to ask first; the activity checks the URL again before ACTION_VIEW); a URL that
  * isn't plain http(s) is drawn as text, whatever built the tree.
  */
 object BbRender {
@@ -90,14 +91,14 @@ object BbRender {
         }
     }
 
-    fun blocks(nodes: List<BbNode>, onOpenUrl: (String) -> Unit): List<BbBlock> {
+    fun blocks(nodes: List<BbNode>, onOpenUrl: (url: String, label: String) -> Unit): List<BbBlock> {
         val budget = Budget()
         val out = blocks(nodes, onOpenUrl, budget)
         if (budget.cut) out += BbBlock.Para(AnnotatedString(TRUNCATED_NOTE))
         return out
     }
 
-    private fun blocks(nodes: List<BbNode>, onOpenUrl: (String) -> Unit, budget: Budget): MutableList<BbBlock> {
+    private fun blocks(nodes: List<BbNode>, onOpenUrl: (url: String, label: String) -> Unit, budget: Budget): MutableList<BbBlock> {
         // Each single block added here takes one unit; lists from a recursive call arrive through
         // addAll, which bypasses add, because their blocks were counted inside that call.
         val out = object : ArrayList<BbBlock>() {
@@ -173,7 +174,7 @@ object BbRender {
         else -> true
     }
 
-    fun inlineText(nodes: List<BbNode>, onOpenUrl: (String) -> Unit): AnnotatedString {
+    fun inlineText(nodes: List<BbNode>, onOpenUrl: (url: String, label: String) -> Unit): AnnotatedString {
         val b = AnnotatedString.Builder()
         fun walk(list: List<BbNode>, inLink: Boolean) {
             for (n in list) {
@@ -186,7 +187,8 @@ object BbRender {
                         if (url == null || url != n.url || inLink) {
                             walk(n.children, inLink)
                         } else {
-                            b.withLink(LinkAnnotation.Url(url, linkStyles) { onOpenUrl(url) }) { walk(n.children, true) }
+                            val label = BbCode.plainText(n.children)
+                            b.withLink(LinkAnnotation.Url(url, linkStyles) { onOpenUrl(url, label) }) { walk(n.children, true) }
                         }
                     }
                     // Blocks inside inline text (a heading inside a link): their words only.
@@ -290,5 +292,5 @@ private fun SpoilerView(blocks: List<BbBlock>) {
 
 /** For screenshots and previews: the BBCode text straight to blocks. */
 @Composable
-fun rememberBbBlocks(src: String?, onOpenUrl: (String) -> Unit): List<BbBlock> =
+fun rememberBbBlocks(src: String?, onOpenUrl: (url: String, label: String) -> Unit): List<BbBlock> =
     remember(src) { BbRender.blocks(BbCode.parse(src), onOpenUrl) }

@@ -20,21 +20,21 @@ class BbRenderTest {
 
     @Test
     fun thousandsOfListItemsAreCapped() {
-        val blocks = BbRender.blocks(BbCode.parse("[list]" + "[*]".repeat(6_600) + "[/list]")) {}
+        val blocks = BbRender.blocks(BbCode.parse("[list]" + "[*]".repeat(6_600) + "[/list]")) { _, _ -> }
         assertTrue(count(blocks) <= BbRender.MAX_RENDERED + 1)
         assertTrue(isNote(blocks.last()))
     }
 
     @Test
     fun thousandsOfRulesAreCapped() {
-        val blocks = BbRender.blocks(BbCode.parse("[hr]".repeat(5_000))) {}
+        val blocks = BbRender.blocks(BbCode.parse("[hr]".repeat(5_000))) { _, _ -> }
         assertTrue(count(blocks) <= BbRender.MAX_RENDERED + 1)
         assertTrue(isNote(blocks.last()))
     }
 
     @Test
     fun anOrdinaryDescriptionIsUntouched() {
-        val blocks = BbRender.blocks(BbCode.parse("[h1]Title[/h1]Text\n[list][*]one[*]two[/list][hr]End")) {}
+        val blocks = BbRender.blocks(BbCode.parse("[h1]Title[/h1]Text\n[list][*]one[*]two[/list][hr]End")) { _, _ -> }
         assertEquals(5, blocks.size)
         assertTrue(blocks.none { isNote(it) })
         assertEquals(2, (blocks[2] as BbBlock.ListBlock).items.size)
