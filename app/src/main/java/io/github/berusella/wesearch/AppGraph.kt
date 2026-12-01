@@ -133,6 +133,9 @@ class AppGraph(private val context: Context) {
 
     @Volatile private var wake: (() -> Unit)? = null
 
+    /** Guards [wake] and [convertWake] only; nothing is called while it is held except PowerManager. */
+    private val wakeGuard = Any()
+
     /** jobs.json and the dispatcher; one download at a time (see DownloadQueue). */
     val queue: DownloadQueue = DownloadQueue(
         scope = scope,
@@ -181,7 +184,7 @@ class AppGraph(private val context: Context) {
         log = AppLog::i,
         onChanged = { library.rescanSoon() },
         onRunningChanged = { on ->
-            synchronized(this) {
+            synchronized(wakeGuard) {
                 convertWake?.invoke()
                 convertWake = if (on) wakeLock("WeSearch:convert", 60 * 60 * 1000L) else null
             }
@@ -304,11 +307,17 @@ class AppGraph(private val context: Context) {
     /** The activity started: queued jobs may run from now on. */
     fun appOpened() = queue.setAppOpened()
 
-    /** Partial wake lock only while a job runs (the longest job's timeout is 4 h; a little more). */
-    @Synchronized
+    /**
+     * Partial wake lock only while a job runs, taken again for each job (the longest job's timeout
+     * is 4 h; a little more). The queue calls this while holding its own lock, so it takes only
+     * [wakeGuard], never this object's monitor, which [setNetwork] holds while it calls into the
+     * queue (review 1, B-L1: that order was a deadlock).
+     */
     private fun holdWakeLock(running: Boolean) {
-        wake?.invoke()
-        wake = if (running) wakeLock("WeSearch:download", 5 * 60 * 60 * 1000L) else null
+        synchronized(wakeGuard) {
+            wake?.invoke()
+            wake = if (running) wakeLock("WeSearch:download", 5 * 60 * 60 * 1000L) else null
+        }
     }
 
     /**
