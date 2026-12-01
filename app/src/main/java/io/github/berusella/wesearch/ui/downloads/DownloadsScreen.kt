@@ -506,7 +506,8 @@ private fun LibraryRow(
             if (phone != null && !active) PhoneConvertBlock(phone, convertActions, Modifier.padding(top = 4.dp), id = e.id, showActions = false)
         },
     ) {
-        val sceneActions = phone != null && !active
+        // Queued and Converting have Cancel on their state line and no primary action here.
+        val sceneActions = !active && (phone is PhoneState.NotConverted || phone is PhoneState.Converted || phone is PhoneState.Failed)
         FlowRow {
             if (sceneActions) {
                 // A Scene: its next step as the one visible action, everything else in the menu, so

@@ -62,7 +62,7 @@ How to use it:
 - The file goes to `Download/WE-Mpkg/<id> - <title>.mpkg` (the title made safe for a file name). The download folder `WE-Workshop/<id>/` is only read, never changed. In Wallpaper Engine, tap Import File and choose the file there. Open in Wallpaper Engine hands the file to the app directly if the app accepts it that way (not confirmed); otherwise it shows that hint.
 - One conversion runs at a time. It continues when you leave the screen; the notification shows it, and Cancel there stops it. The package is written to a hidden `.part` file and renamed only when it is complete, so a killed app never leaves a broken `.mpkg`; leftovers are removed at the next start. Converting again replaces the old file only after the new one is complete. Before anything is written the app checks free space and memory for the biggest picture and says plainly when either is short. Quality and notes are kept in `converted.json` in the app's own storage; the files themselves are recognised by name, also after a reinstall.
 
-What a conversion does (a port of an experimental converter whose results for four Scenes were imported on the phone and work; converter revision 2, kept with each converted file):
+What a conversion does (a port of an experimental converter whose results for four Scenes were imported on the phone and show correctly, one of them too slowly; converter revision 2, kept with each converted file):
 
 - Container version `PKGM0020`, entries sorted by path without regard to case. `project.json` and the preview picture go inside the package.
 - Textures that embed a PNG or JPEG are decoded to raw RGBA with straight alpha and stored LZ4-compressed when that is smaller. DXT1, DXT3 and DXT5 (BC1 to BC3) textures are decoded to the same raw RGBA (the phone's graphics chip, an Adreno 512 here, can't read DXT): only the first mip, cut to the picture's size, a row of blocks at a time so a 3750 × 3750 picture needs its 57 MB once, not twice. Half and Quarter divide the size and round up to a multiple of 4 (3840 × 587 at Half is 1920 × 296), with an area filter that weighs colour by alpha; the texture header keeps the original size and scene.json gets `"texturereduction"`. Only colour textures directly under `materials/` are resized, DXT ones included, and they count for Auto.
@@ -79,7 +79,7 @@ Limits, said in the result's notes when they apply:
 - JPEG textures: Android's decoder can differ from the desktop's by a few levels per channel, so a converted JPEG texture is not byte-identical to what the desktop tool makes. PNG textures decode to the same values.
 - Not tested on a real phone by an automated test: importing into Wallpaper Engine, Open in Wallpaper Engine, animated textures, and the automatic conversion after a real signed-in download. DXT decoding and the option values were checked by hand on the phone with two scenes.
 
-The CLI has the same converter (`convert`, below), with ImageIO as the decoder. For the scenes tested on the phone it produces byte-identical files to the device-proven ones (see the 0.10 notes in the release report for the exceptions).
+The CLI has the same converter (`convert`, below), with ImageIO as the decoder. For the scenes tested on the phone it produces byte-identical files to the device-proven ones; for one of them only after `--no-bake`, because that test file was made before the option values were written into scene.json (two values differ in the last digits).
 
 ## Run the CLI on the phone
 
