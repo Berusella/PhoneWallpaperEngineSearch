@@ -118,4 +118,14 @@ class PresetsTest {
         assertEquals("3 tags, Popular: This week", Presets.summary(def))
         assertEquals("1 tag, Top rated, \"cat\"", Presets.summary(Filters.emptyState().copy(sort = "top", q = " cat ", tags = mapOf("Genre:Anime" to INC))))
     }
+
+    @Test
+    fun fullListIsReportedForNewNamesOnly() { // review D-L7
+        val full = (1..Presets.MAX_PRESETS).map { Preset("id$it", "P$it", def) }
+        assertTrue(Presets.isFullFor(full, "New one"))
+        // Replacing one by name still works, so that is not "full".
+        assertEquals(false, Presets.isFullFor(full, "p7"))
+        assertEquals(false, Presets.isFullFor(full.drop(1), "New one"))
+        assertSame(full, Presets.savePreset(full, "New one", anime, "x"))
+    }
 }
