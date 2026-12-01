@@ -339,7 +339,8 @@ object SceneConverter {
 
     /**
      * Converts the scene in [dir] (read-only) to [out]. [work] is a scratch folder for spooled
-     * entries (emptied and removed afterwards). [plan] may come from [plan] already. Throws
+     * entries (this run's files are deleted afterwards, and the folder too when that leaves it
+     * empty; other files in it are never touched). [plan] may come from [plan] already. Throws
      * [ConvertException] with a plain reason, or [ConvertCancelledException]; in both cases
      * nothing is left at [out]'s part file and an existing [out] is untouched.
      */
@@ -371,9 +372,10 @@ object SceneConverter {
             val ms = (System.nanoTime() - t0) / 1_000_000
             return ConvertResult(out, out.length(), opts.divisor, r.notes, r.log, r.largest, ms, heap.peak)
         } finally {
+            // Only this run's own files: [work] may be a folder the user named (the CLI's --work).
             for (f in spooled) f.delete()
-            work.listFiles()?.forEach { if (it.name.endsWith(".bin")) it.delete() }
-            work.delete()
+            work.delete() // only if empty
+
         }
     }
 
@@ -430,7 +432,8 @@ object SceneConverter {
         val heavy = LinkedHashMap<String, HeavyShader.Finding>()
 
         fun spoolFile(): File {
-            val f = File(work, String.format(Locale.ROOT, "%03d.bin", spool++))
+            // A new name each time, so a file already in [work] is never overwritten.
+            val f = File.createTempFile(String.format(Locale.ROOT, "spool%03d-", spool++), ".bin", work)
             spooled += f
             return f
         }
