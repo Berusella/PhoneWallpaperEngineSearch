@@ -75,6 +75,7 @@ Limits, said in the result's notes when they apply:
 
 - GIF (frame table) and video textures are copied as they are and never resized; whether they move on the phone is not tested. Textures in another compressed format (or DXT data of the wrong size) are copied as they are, with a note.
 - Heavy effects may run slowly or choppily (see the heuristic above). Not known yet for converted scenes: whether scripts (clocks), particles and the options screen work on the phone.
+- A shader file over 256 KB, or with a line over 2048 characters, is copied without the shader fixes, with a note. Damaged or crafted packages (overlapping entries, unsafe entry names, impossible sizes, a damaged embedded image) stop the conversion with one plain message. If the wallpaper's option values can't be written into scene.json, the conversion continues with its default values and says so.
 - A texture in a format this converter doesn't know stops the conversion with its name; nothing is written.
 - JPEG textures: Android's decoder can differ from the desktop's by a few levels per channel, so a converted JPEG texture is not byte-identical to what the desktop tool makes. PNG textures decode to the same values.
 - Not tested on a real phone by an automated test: importing into Wallpaper Engine, Open in Wallpaper Engine, animated textures, and the automatic conversion after a real signed-in download. DXT decoding and the option values were checked by hand on the phone with two scenes.
@@ -133,7 +134,7 @@ You need Termux with `openjdk-21` (`pkg install openjdk-21`) and the GitHub CLI 
    java -Xmx448m -Djava.awt.headless=true -jar build-artifacts/we-spike.jar convert ~/storage/downloads/WE-Workshop/<id> ~/storage/downloads/WE-Mpkg/<id>.mpkg --quality auto
    ```
 
-   `--reduction 1|2|4` sets the size directly, `--quality auto|original|half|quarter` picks like the app (`--screen PX` sets the screen's long edge for Auto, default 2280), `--no-lz4` stores textures uncompressed, `--no-shader-patch` copies shaders unchanged, `--no-bake` leaves scene.json's option values as they are, `--keep-audio` keeps sound files. It prints what changed, the notes, and a `DONE` line with the time and peak heap; exit code 0 ok, 1 failed, 2 bad arguments.
+   `--reduction 1|2|4` sets the size directly, `--quality auto|original|half|quarter` picks like the app (`--screen PX` sets the screen's long edge for Auto, default 2280), `--no-lz4` stores textures uncompressed, `--no-shader-patch` copies shaders unchanged, `--no-bake` leaves scene.json's option values as they are, `--keep-audio` keeps sound files, `--work DIR` puts the temporary files there (only its own files are removed). It prints what changed, the notes, and a `DONE` line with the time and peak heap; exit code 0 ok, 1 failed (one `failed:` line with the reason), 2 bad arguments.
 
 Run `--help` for all options. `anon` signs in anonymously and needs no account, so it's a quick network test. `auth-probe [SECONDS]` tests the Steam Guard wait without an account (see below).
 
