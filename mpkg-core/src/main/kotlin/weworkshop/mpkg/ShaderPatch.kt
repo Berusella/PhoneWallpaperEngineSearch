@@ -224,7 +224,9 @@ object IntLiteralRule : ShaderRule {
                 j++
                 while (j < n && isDigit(code[j])) j++
             }
-            if (!isFloat && j < n && (code[j] == 'e' || code[j] == 'E')) {
+            // The exponent belongs to the literal also after a fraction (`1.0e-4`): otherwise its
+            // digits were seen as a new integer literal and got ".0" (`1.0e-4.0`, a syntax error).
+            if (j < n && (code[j] == 'e' || code[j] == 'E')) {
                 var k = j + 1
                 if (k < n && (code[k] == '+' || code[k] == '-')) k++
                 if (k < n && isDigit(code[k])) {
