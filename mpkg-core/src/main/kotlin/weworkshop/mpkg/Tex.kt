@@ -1,5 +1,7 @@
 package weworkshop.mpkg
 
+import java.io.RandomAccessFile
+
 /*
  * Wallpaper Engine TEX files (community reverse engineering, not an official format; layouts as in
  * MacroCN/we-mpkg src/tex.js and ReZe20/repkg-Re, both MIT, via the experiment's Converter.java):
@@ -68,27 +70,63 @@ object Tex {
     /** Offset of the 7 header ints (after "TEXV0005\0TEXI0001\0"). */
     const val HEADER_INTS_AT = 18
 
-    private class Cur(val b: ByteArray) {
+    /** Where [parse] reads from: an array, or an entry inside the package file (read in small windows). */
+    private interface Input {
+        val size: Int
+        fun byte(p: Int): Byte
+    }
+
+    private class ArrayInput(val b: ByteArray) : Input {
+        override val size: Int get() = b.size
+        override fun byte(p: Int): Byte = b[p]
+    }
+
+    private class FileInput(val f: RandomAccessFile, val start: Long, override val size: Int) : Input {
+        private val buf = ByteArray(4096)
+        private var at = -1
+        private var len = 0
+
+        override fun byte(p: Int): Byte {
+            if (at < 0 || p < at || p >= at + len) {
+                at = p
+                len = minOf(buf.size, size - p)
+                f.seek(start + p)
+                f.readFully(buf, 0, len)
+            }
+            return buf[p - at]
+        }
+    }
+
+    private class Cur(val b: Input) {
         var p = 0
         fun i32(): Int {
-            if (p + 4 > b.size) throw TexFormatException("texture file is cut short")
-            val v = Le.i32(b, p)
+            if (p > b.size - 4) throw TexFormatException("texture file is cut short")
+            val v = (b.byte(p).toInt() and 0xff) or ((b.byte(p + 1).toInt() and 0xff) shl 8) or
+                ((b.byte(p + 2).toInt() and 0xff) shl 16) or ((b.byte(p + 3).toInt() and 0xff) shl 24)
             p += 4
             return v
         }
 
+        /** A zero-terminated ISO-8859-1 string. */
         fun cstr(): String {
-            val s = p
-            while (p < b.size && b[p] != 0.toByte()) p++
+            val sb = StringBuilder()
+            while (p < b.size && b.byte(p) != 0.toByte()) sb.append((b.byte(p++).toInt() and 0xff).toChar())
             if (p >= b.size) throw TexFormatException("texture file is cut short")
-            val out = String(b, s, p - s, Charsets.ISO_8859_1)
             p++
-            return out
+            return sb.toString()
         }
     }
 
     /** Parses [b]; throws [TexFormatException] for anything but TEXV0005 / TEXI0001 / TEXB0001-0004. */
-    fun parse(b: ByteArray): TexInfo {
+    fun parse(b: ByteArray): TexInfo = parse(ArrayInput(b))
+
+    /**
+     * As [parse] for the [size] bytes at [start] in [f], reading only the headers and mip records:
+     * a texture that is only copied is never loaded whole. Offsets in the result count from [start].
+     */
+    fun parse(f: RandomAccessFile, start: Long, size: Int): TexInfo = parse(FileInput(f, start, size))
+
+    private fun parse(b: Input): TexInfo {
         val c = Cur(b)
         val v = c.cstr()
         if (v != "TEXV0005") throw TexFormatException("unknown texture version ${printable(v)}")
@@ -131,7 +169,8 @@ object Tex {
                     dec = c.i32()
                 }
                 val size = c.i32()
-                if (size < 0 || c.p + size > b.size) throw TexFormatException("texture data out of bounds")
+                // Written so a size near Int.MAX_VALUE can't overflow past the check.
+                if (size < 0 || size > b.size - c.p) throw TexFormatException("texture data out of bounds")
                 mips += TexMip(w, h, lz, dec, c.p, size)
                 c.p += size
             }

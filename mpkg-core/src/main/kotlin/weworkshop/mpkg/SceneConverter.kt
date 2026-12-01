@@ -179,6 +179,9 @@ object SceneConverter {
     /** Dropped unless asked otherwise (WallHub2.0's list). */
     val AUDIO_EXT = setOf("mp3", "wav", "ogg", "flac", "aac", "m4a")
 
+    /** scene.json and project.json are a few KB to a few hundred KB; a larger one is refused before it is read. */
+    const val MAX_JSON_FILE = 32L * 1024 * 1024
+
     private val PREVIEW = Regex("\"preview\"\\s*:\\s*\"([^\"]+)\"")
 
     /**
@@ -216,9 +219,13 @@ object SceneConverter {
                 if (e.name.lowercase(Locale.ROOT) == "scene.json") scene = true
                 if (ext in AUDIO_EXT) audio += e.name
                 if (ext != "tex") continue
-                val src = readEntry(f, p, e)
-                val t = parseTex(e.name, src)
-                textures += planTexture(e, src, t, decoder)
+                try {
+                    // Only the headers first; the data is read only for a texture whose image size is needed.
+                    val t = parseTex(f, p, e)
+                    textures += planTexture(e, if (kindOf(t) == TexKind.MATERIALIZE) readEntry(f, p, e) else null, t, decoder)
+                } catch (oom: OutOfMemoryError) {
+                    throw ConvertException("Not enough memory to read the texture ${e.name}.")
+                }
             }
             return ScenePlan(p.version, p.entries.size, pkgFile.length(), textures, audio, scene)
         }
@@ -230,10 +237,14 @@ object SceneConverter {
         throw ConvertException("${e.name} is too large to convert.")
     }
 
-    private fun parseTex(name: String, src: ByteArray): TexInfo = try {
-        Tex.parse(src)
-    } catch (x: TexFormatException) {
-        throw ConvertException("The texture $name uses a format this converter doesn't know (${x.message}). Nothing was written.", x)
+    /** The texture entry's headers, read from the package without loading its data. */
+    private fun parseTex(f: RandomAccessFile, p: Pkg, e: PkgEntry): TexInfo {
+        if (e.size > Int.MAX_VALUE) throw ConvertException("${e.name} is too large to convert.")
+        return try {
+            Tex.parse(f, p.dataStart + e.offset, e.size.toInt())
+        } catch (x: TexFormatException) {
+            throw ConvertException("The texture ${e.name} uses a format this converter doesn't know (${x.message}). Nothing was written.", x)
+        }
     }
 
     /** The pixel formats copied unchanged because the phone reads them: RGBA8888, RG88, R8. */
@@ -258,7 +269,8 @@ object SceneConverter {
     private fun dxtCrop(t: TexInfo, m: TexMip): Size =
         Size(minOf(if (t.imgW > 0) t.imgW else m.w, m.w), minOf(if (t.imgH > 0) t.imgH else m.h, m.h))
 
-    private fun planTexture(e: PkgEntry, src: ByteArray, t: TexInfo, decoder: ImageDecoder): PlannedTexture {
+    /** [src]: the entry's bytes, needed (and read) only for a [TexKind.MATERIALIZE] texture. */
+    private fun planTexture(e: PkgEntry, src: ByteArray?, t: TexInfo, decoder: ImageDecoder): PlannedTexture {
         val kind = kindOf(t)
         if (kind == TexKind.BLOCK_COMPRESSED) {
             var largest: Size? = null
@@ -271,7 +283,7 @@ object SceneConverter {
             }
             return PlannedTexture(e.name, kind, largest, e.size, payload, t.images.size, reducible = isReducible(e.name))
         }
-        if (kind != TexKind.MATERIALIZE) {
+        if (kind != TexKind.MATERIALIZE || src == null) {
             return PlannedTexture(e.name, kind, null, e.size, 0, t.images.size, reducible = false)
         }
         var largest: Size? = null
@@ -402,7 +414,9 @@ object SceneConverter {
         var keptNotReducible = 0
         var largest: Size? = null
         val names = HashSet<String>()
-        val projectBytes = File(dir, PROJECT_JSON).readBytes()
+        val projectFile = File(dir, PROJECT_JSON)
+        if (projectFile.length() > MAX_JSON_FILE) throw ConvertException("project.json is too large (${Admission.mb(projectFile.length())}).")
+        val projectBytes = projectFile.readBytes()
         // For the heavy-scene check: effect and material files, scene.json, heavy fragment shaders.
         val jsonTexts = HashMap<String, String>()
         var sceneText: String? = null
@@ -433,9 +447,7 @@ object SceneConverter {
                 }
                 when {
                     ext == "tex" -> {
-                        val src = readEntry(f, p, e)
-                        heap.sample()
-                        val t = parseTex(e.name, src)
+                        val t = parseTex(f, p, e)
                         when (val kind = kindOf(t)) {
                             TexKind.MATERIALIZE, TexKind.BLOCK_COMPRESSED -> {
                                 texIndex++
@@ -444,6 +456,9 @@ object SceneConverter {
                                 if (opts.divisor > 1 && !reduce) keptNotReducible++
                                 val file = spoolFile()
                                 val m = try {
+                                    // Only decoded textures are loaded; copied ones are streamed from the package.
+                                    val src = readEntry(f, p, e)
+                                    heap.sample()
                                     val d = if (reduce) opts.divisor else 1
                                     if (kind == TexKind.MATERIALIZE) {
                                         materialize(e.name, src, t, d, opts.lz4, decoder, file, check, heap)
@@ -494,6 +509,7 @@ object SceneConverter {
                         }
                     }
                     lower == "scene.json" -> {
+                        if (e.size > MAX_JSON_FILE) throw ConvertException("scene.json is too large (${Admission.mb(e.size)}).")
                         val original = readEntry(f, p, e)
                         sceneText = String(original, Charsets.UTF_8)
                         var bytes = original
@@ -536,7 +552,7 @@ object SceneConverter {
             outs += OutEntry(PROJECT_JSON, proj, 0, proj.length())
             note("add    $PROJECT_JSON")
         }
-        val pj = String(proj.readBytes(), Charsets.UTF_8)
+        val pj = String(projectBytes, Charsets.UTF_8)
         val prev = PREVIEW.find(pj)?.groupValues?.get(1)
         if (prev != null) {
             val pf = File(dir, prev)

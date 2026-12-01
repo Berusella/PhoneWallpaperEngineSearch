@@ -76,9 +76,17 @@ object Lz4 {
 
     private fun i32(b: ByteArray, p: Int): Int = Le.i32(b, p)
 
+    /**
+     * The most [len] compressed bytes can decode to: every length byte of 255 adds at most 255
+     * bytes of output, so a block never expands by more than about 255 times.
+     */
+    fun maxOutput(len: Int): Long = len.toLong() * 255 + 64
+
     /** Decodes [len] bytes of [src] from [off] into exactly [outLen] bytes; throws on malformed input. */
     fun decompress(src: ByteArray, off: Int, len: Int, outLen: Int): ByteArray {
         require(outLen >= 0) { "bad LZ4 size" }
+        // The size comes from the file: refuse one that [len] bytes can't produce before allocating it.
+        require(outLen <= maxOutput(len)) { "LZ4 size $outLen is more than $len bytes can hold" }
         val d = ByteArray(outLen)
         val end = off + len
         var sp = off
@@ -94,7 +102,7 @@ object Lz4 {
                         lit += b
                     } while (b == 255)
                 }
-                if (sp + lit > end || dp + lit > outLen) throw IllegalStateException("LZ4 literals out of bounds")
+                if (lit < 0 || lit > end - sp || lit > outLen - dp) throw IllegalStateException("LZ4 literals out of bounds")
                 System.arraycopy(src, sp, d, dp, lit)
                 sp += lit
                 dp += lit
@@ -111,7 +119,7 @@ object Lz4 {
                 }
                 ml += 4
                 if (o == 0 || o > dp) throw IllegalStateException("bad LZ4 offset")
-                if (dp + ml > outLen) throw IllegalStateException("LZ4 match out of bounds")
+                if (ml < 0 || ml > outLen - dp) throw IllegalStateException("LZ4 match out of bounds")
                 for (i in 0 until ml) {
                     d[dp] = d[dp - o]
                     dp++
