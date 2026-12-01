@@ -17,6 +17,27 @@ class RedactorTest {
     }
 
     @Test
+    fun theAccountNameIsReplacedOnlyAsAWholeWord() {
+        val r = Redactor()
+        r.addSecret("team", "account")
+        assertEquals(
+            "Steam: logged in as <account>; teams, team_x and team2 stay; (<account>) and /<account>/ go",
+            r.redact("Steam: logged in as team; teams, team_x and team2 stay; (TEAM) and /team/ go"),
+        )
+    }
+
+    @Test
+    fun clearForgetsRegisteredValues() {
+        val r = Redactor()
+        r.addSecret("SomeUser", "account")
+        r.addSecret("xxabcxx-token-value", "token")
+        r.clear()
+        assertEquals("SomeUser xxabcxx-token-value", r.redact("SomeUser xxabcxx-token-value"))
+        // The JWT layer stays.
+        assertEquals("<token>", r.redact(fakeJwt))
+    }
+
+    @Test
     fun jwtShapedTextIsReplacedEvenIfNotRegistered() {
         val r = Redactor()
         val out = r.redact("token=$fakeJwt end")
