@@ -20,6 +20,9 @@ internal object MiniJson {
 
     class JsonException(message: String) : Exception(message)
 
+    /** The longest number token read. */
+    const val MAX_NUMBER = 64
+
     fun parse(s: String): Any? {
         val p = P(s)
         p.ws()
@@ -123,6 +126,8 @@ internal object MiniJson {
                     val st = i
                     if (s[i] == '-') i++
                     while (i < s.length && (s[i] in '0'..'9' || s[i] == '.' || s[i] == 'e' || s[i] == 'E' || s[i] == '+' || s[i] == '-')) i++
+                    // Real numbers are under 25 characters; a huge one would cost seconds to read and to log.
+                    if (i - st > MAX_NUMBER) throw JsonException("number too long at $st")
                     val t = s.substring(st, i)
                     if (!NUMBER.matches(t)) throw JsonException("bad number $t")
                     Scalar(st, i, Num(t))

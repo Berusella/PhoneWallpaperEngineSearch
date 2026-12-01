@@ -413,6 +413,7 @@ object SceneConverter {
         var unsupported = 0
         var baked = 0
         var bakeFailed = false
+        var shadersSkipped = 0
         var keptAnimated = 0
         var keptVideo = 0
         var keptNotReducible = 0
@@ -502,12 +503,20 @@ object SceneConverter {
                             TexKind.RAW -> note("copy   ${e.name}")
                         }
                     }
+                    (ext == "frag" || ext == "vert") && e.size > ShaderPatcher.MAX_FILE -> {
+                        // Not read at all: far larger than any real shader, and the rules would take too long.
+                        if (opts.shaderPatch) shadersSkipped++
+                        note("copy   ${e.name}  (shader of ${e.size} B, too large to adjust, unchanged)")
+                    }
                     ext == "frag" || ext == "vert" -> {
                         val stage = ShaderStage.of(e.name)
                         val src = readEntry(f, p, e)
-                        val r = if (opts.shaderPatch) ShaderPatcher.patch(src, stage = stage) else ShaderPatchResult(src, 0, emptyMap())
-                        if (stage == ShaderStage.FRAGMENT) HeavyShader.heavyLoop(String(r.bytes, Charsets.ISO_8859_1))?.let { heavy[lower] = it }
-                        if (r.changed) {
+                        val r = if (opts.shaderPatch) ShaderPatcher.patch(src, stage = stage, check = check) else ShaderPatchResult(src, 0, emptyMap())
+                        if (stage == ShaderStage.FRAGMENT) HeavyShader.heavyLoop(String(r.bytes, Charsets.ISO_8859_1), check)?.let { heavy[lower] = it }
+                        if (r.skipped != null) {
+                            shadersSkipped++
+                            note("copy   ${e.name}  (shader not adjusted: ${r.skipped})")
+                        } else if (r.changed) {
                             val file = spoolFile()
                             file.writeBytes(r.bytes)
                             replaced = file
@@ -598,6 +607,9 @@ object SceneConverter {
         if (keptAnimated > 0) notes += "${count(keptAnimated, "animated texture")} copied unchanged and not reduced; ${if (keptAnimated == 1) "it" else "they"} may not move on the phone."
         if (keptVideo > 0) notes += "${count(keptVideo, "video texture")} copied unchanged."
         if (shadersChanged > 0) notes += "Adjusted ${count(shadersChanged, "shader")} for the phone's graphics."
+        if (shadersSkipped > 0) {
+            notes += "${count(shadersSkipped, "shader")} too large to adjust copied unchanged; ${if (shadersSkipped == 1) "it" else "they"} may not work on the phone."
+        }
         if (baked > 0) notes += "${count(baked, "option value")} from the wallpaper's settings written into the scene."
         if (bakeFailed) notes += "The wallpaper's settings couldn't be written into the scene; it shows its default values."
         if (heavyNote) notes += HeavyShader.NOTE

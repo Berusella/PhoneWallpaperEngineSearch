@@ -34,8 +34,13 @@ object HeavyShader {
     /** What made a shader heavy, for the log; null when it isn't. */
     data class Finding(val iterations: Int, val samples: Int, val calls: Int)
 
-    /** The heaviest qualifying loop of a fragment shader's [text], or null. */
-    fun heavyLoop(text: String): Finding? {
+    /** A loop header `for (...)` longer than this, or a body longer than [MAX_BODY], is not judged (bounds the work per loop). */
+    const val MAX_HEADER = 1024
+    const val MAX_BODY = 16 * 1024
+
+    /** The heaviest qualifying loop of a fragment shader's [text], or null. [check] runs per loop and may throw to cancel. */
+    @JvmOverloads
+    fun heavyLoop(text: String, check: () -> Unit = {}): Finding? {
         val code = withoutComments(text)
         val consts = HashMap<String, Double>()
         for (p in listOf(DEFINE, CONST)) {
@@ -46,8 +51,9 @@ object HeavyShader {
         var best: Finding? = null
         val f = FOR.matcher(code)
         while (f.find()) {
+            check()
             val open = f.end() - 1
-            val close = matching(code, open, '(', ')') ?: continue
+            val close = matching(code, open, '(', ')', MAX_HEADER) ?: continue
             val parts = code.substring(open + 1, close).split(';')
             if (parts.size != 3) continue
             val c = COND.matcher(parts[1])
@@ -61,7 +67,7 @@ object HeavyShader {
             var b = close + 1
             while (b < code.length && code[b].isWhitespace()) b++
             val body = if (b < code.length && code[b] == '{') {
-                code.substring(b, (matching(code, b, '{', '}') ?: continue) + 1)
+                code.substring(b, (matching(code, b, '{', '}', MAX_BODY) ?: continue) + 1)
             } else {
                 code.substring(b, code.indexOf(';', b).let { if (it < 0) code.length else it })
             }
@@ -86,9 +92,9 @@ object HeavyShader {
         return String(c)
     }
 
-    private fun matching(s: String, open: Int, o: Char, c: Char): Int? {
+    private fun matching(s: String, open: Int, o: Char, c: Char, max: Int): Int? {
         var depth = 0
-        for (i in open until s.length) {
+        for (i in open until minOf(s.length, open + max)) {
             if (s[i] == o) depth++ else if (s[i] == c && --depth == 0) return i
         }
         return null
