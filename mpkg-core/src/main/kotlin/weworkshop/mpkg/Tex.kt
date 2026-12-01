@@ -70,6 +70,10 @@ object Tex {
     const val IMAGE_GIF = 25
     const val IMAGE_MP4 = 35
 
+    /** The longest version, header or container name read ("TEXV0005" has 8), and the longest video condition text. */
+    private const val MAX_MAGIC = 16
+    private const val MAX_CONDITION = 64 * 1024
+
     /** Offset of the 7 header ints (after "TEXV0005\0TEXI0001\0"). */
     const val HEADER_INTS_AT = 18
 
@@ -110,10 +114,17 @@ object Tex {
             return v
         }
 
-        /** A zero-terminated ISO-8859-1 string. */
-        fun cstr(): String {
+        /**
+         * A zero-terminated ISO-8859-1 string of at most [max] characters; a longer one is not
+         * read to its end (a non-TEX file named .tex can be large and have no zero byte, review
+         * 2C-L4) but refused with [tooLong]'s message for the characters read so far.
+         */
+        fun cstr(max: Int, tooLong: (String) -> String): String {
             val sb = StringBuilder()
-            while (p < b.size && b.byte(p) != 0.toByte()) sb.append((b.byte(p++).toInt() and 0xff).toChar())
+            while (p < b.size && b.byte(p) != 0.toByte()) {
+                if (sb.length >= max) throw TexFormatException(tooLong(sb.toString()))
+                sb.append((b.byte(p++).toInt() and 0xff).toChar())
+            }
             if (p >= b.size) throw TexFormatException("texture file is cut short")
             p++
             return sb.toString()
@@ -131,9 +142,9 @@ object Tex {
 
     private fun parse(b: Input): TexInfo {
         val c = Cur(b)
-        val v = c.cstr()
+        val v = c.cstr(MAX_MAGIC) { "unknown texture version ${printable(it)}" }
         if (v != "TEXV0005") throw TexFormatException("unknown texture version ${printable(v)}")
-        val i = c.cstr()
+        val i = c.cstr(MAX_MAGIC) { "unknown texture header ${printable(it)}" }
         if (i != "TEXI0001") throw TexFormatException("unknown texture header ${printable(i)}")
         val format = c.i32()
         val flags = c.i32()
@@ -142,7 +153,7 @@ object Tex {
         val imgW = c.i32()
         val imgH = c.i32()
         val unk = c.i32()
-        val container = c.cstr()
+        val container = c.cstr(MAX_MAGIC) { "unknown texture container ${printable(it)}" }
         if (!container.matches(Regex("TEXB000[1-4]"))) throw TexFormatException("unknown texture container ${printable(container)}")
         val count = c.i32()
         if (count < 0 || count > 4096) throw TexFormatException("bad image count $count")
@@ -161,7 +172,7 @@ object Tex {
             val mips = ArrayList<TexMip>(mc)
             repeat(mc) {
                 if (v4) {
-                    c.i32(); c.i32(); c.cstr(); c.i32()
+                    c.i32(); c.i32(); c.cstr(MAX_CONDITION) { "texture video condition longer than $MAX_CONDITION characters" }; c.i32()
                 }
                 val w = c.i32()
                 val h = c.i32()

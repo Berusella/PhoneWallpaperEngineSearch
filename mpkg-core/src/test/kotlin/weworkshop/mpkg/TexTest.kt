@@ -80,4 +80,46 @@ class TexTest {
         assertEquals(2, t.images[0][0].w); assertEquals(1, t.images[0][0].h); assertEquals(rgba.size, t.images[0][0].dataLen)
         assertFalse(t.isPassthrough)
     }
+
+    // Review 2C-L4: a .tex entry without a zero byte is refused after a few bytes, not read to its end.
+    @Test
+    fun aLongUnterminatedHeaderIsNotReadToTheEnd() {
+        val junk = ByteArray(8 * 1024 * 1024) { 'A'.code.toByte() }
+        try {
+            Tex.parse(junk)
+            fail()
+        } catch (e: TexFormatException) {
+            assertTrue(e.message!!, e.message!!.contains("unknown texture version"))
+        }
+        val f = java.io.File.createTempFile("junk", ".tex")
+        try {
+            f.writeBytes(junk)
+            var read = 0L
+            val raf = object : java.io.RandomAccessFile(f, "r") {
+                override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) read += it }
+            }
+            raf.use {
+                try {
+                    Tex.parse(it, 0, junk.size)
+                    fail()
+                } catch (e: TexFormatException) {
+                    assertTrue(e.message!!, e.message!!.contains("unknown texture version"))
+                }
+            }
+            assertTrue("$read bytes read", read <= 4096)
+        } finally {
+            f.delete()
+        }
+        // A video condition longer than the limit is refused too; a normal one still parses.
+        val video = Fixtures.tex(texW = 8, texH = 8, imageFormat = Tex.IMAGE_MP4, videoMp4 = 1, v4Condition = true, images = listOf(listOf(Fixtures.Mip(8, 8, data))))
+        assertTrue(Tex.parse(video).isVideo)
+        val s = String(video, Charsets.ISO_8859_1)
+        val long = s.replaceFirst("{}", "{" + " ".repeat(100_000) + "}").toByteArray(Charsets.ISO_8859_1)
+        try {
+            Tex.parse(long)
+            fail()
+        } catch (e: TexFormatException) {
+            assertTrue(e.message!!, e.message!!.contains("condition"))
+        }
+    }
 }
