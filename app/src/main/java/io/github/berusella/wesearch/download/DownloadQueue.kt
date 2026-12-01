@@ -122,6 +122,9 @@ class DownloadQueue(
         @Volatile var coroutine: CoJob? = null
         @Volatile var inDownloader = false
         @Volatile var stop: Stop? = null
+
+        /** Set once the complete marker is on disk: the download is complete, whatever cancel comes after (2B-L3). */
+        @Volatile var completed: Outcome? = null
     }
 
     private enum class Stop { USER, SIGNED_OUT, SUSPEND, OFFLINE }
@@ -371,7 +374,7 @@ class DownloadQueue(
                 val co = scope.launch { runJob(id, run) }
                 run.coroutine = co
                 // A run cancelled before its coroutine started never runs its body: finish it here.
-                co.invokeOnCompletion { finish(id, run, stoppedOutcome(run) ?: Outcome(JobState.CANCELLED, "cancelled", Reasons.CANCELLED)) }
+                co.invokeOnCompletion { finish(id, run, run.completed ?: stoppedOutcome(run) ?: Outcome(JobState.CANCELLED, "cancelled", Reasons.CANCELLED)) }
                 startedOne = true
             }
             syncRunning(newJob = startedOne)
@@ -413,6 +416,13 @@ class DownloadQueue(
         val outcome = try {
             attempt(id, run)
         } catch (e: CancellationException) {
+            // A cancel after the complete marker was written (it can surface on the way out of the
+            // session): the download is complete, so the job is DONE. The cancellation itself goes on.
+            val completed = run.completed
+            if (completed != null) {
+                finish(id, run, completed)
+                throw e
+            }
             stoppedOutcome(run) ?: Outcome(JobState.CANCELLED, "cancelled", Reasons.CANCELLED)
         } catch (e: Exception) {
             log("Download $id: internal error ${e.javaClass.simpleName}: ${e.message}")
@@ -584,7 +594,7 @@ class DownloadQueue(
                 timedOut -> Outcome(JobState.FAILED, "timeout", Reasons.timeout(limitSec))
                 !s.alive -> throw Dropped()
                 else -> when (res) {
-                    is DownloadResult.Done -> verify(id, folder, res)
+                    is DownloadResult.Done -> verify(id, run, folder, res)
                     is DownloadResult.Failure -> classify(res)
                 }
             }
@@ -603,20 +613,23 @@ class DownloadQueue(
     }
 
     /** After a successful run: the folder marks itself complete when its main file is there; then a media scan (`_complete`). */
-    private fun verify(id: Long, folder: ItemFolder, res: DownloadResult.Done): Outcome {
+    private fun verify(id: Long, run: Run, folder: ItemFolder, res: DownloadResult.Done): Outcome {
         setPhase(id, Phase.VERIFYING)
         val done = when (val f = folder.finish(_state.value.job(id)?.title, clock())) {
             is ItemFolder.Finish.Complete -> f
             ItemFolder.Finish.NoMainFile -> return Outcome(JobState.FAILED, "verify", Reasons.NO_MAIN_FILE)
             ItemFolder.Finish.MarkerNotWritten -> return Outcome(JobState.FAILED, "verify", "Could not write ${ItemFolder.MARKER} in ${folder.path}.")
         }
+        // From here on the folder is complete: a Cancel that lands now does not undo that (2B-L3).
+        val outcome = Outcome(JobState.DONE, null, done.phoneNote, dir = folder.path, files = res.files, bytes = done.bytes)
+        run.completed = outcome
         setPhase(id, Phase.FINISHING)
         try {
             env.mediaScan(done.files)
         } catch (e: Exception) {
             log("Media scan failed (${e.javaClass.simpleName}); other apps see the files a little later")
         }
-        return Outcome(JobState.DONE, null, done.phoneNote, dir = folder.path, files = res.files, bytes = done.bytes)
+        return outcome
     }
 
     // ---- persistence ---------------------------------------------------------------------

@@ -491,7 +491,11 @@ class SteamConnection(
         addSecret(username, "account")
         step.value = SessionState.Working("Connecting to Steam", interactive = true)
         val ended = onSignInBegun()
+        // Set by the body's first statement. A job cancelled before its body ran never runs the
+        // finally below; the completion handler then does that cleanup (2A-L2), at most once.
+        val bodyStarted = java.util.concurrent.atomic.AtomicBoolean(false)
         authJob = scope.launch {
+            bodyStarted.set(true)
             var h: SessionHandle? = null
             var installed = false
             var saved = false
@@ -585,7 +589,17 @@ class SteamConnection(
             }
         }.also { j ->
             // Also when the job is cancelled before its body ran (no finally then): nothing stays held.
-            j.invokeOnCompletion { ended() }
+            j.invokeOnCompletion {
+                if (bodyStarted.compareAndSet(false, true)) {
+                    // The body never ran (it can not start once the job completed): end the attempt as its finally would.
+                    password.fill('\u0000')
+                    log("Sign-in cancelled")
+                    _notice.value = "Sign-in cancelled."
+                    step.value = null
+                    _signingIn.value = false
+                }
+                ended()
+            }
         }
     }
 

@@ -12,6 +12,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -71,6 +73,12 @@ class FakeEnv : DownloadEnv {
     var maxConcurrent = 0
     var sharedLoginId = false
 
+    /** Called with the files handed to the media scanner (after the complete marker is written). */
+    var onMediaScan: () -> Unit = {}
+
+    /** Like withContext: a cancelled caller gets CancellationException when the block returns. */
+    var checkCancelAfterBlock = false
+
     /** Default: writes a small Video item and succeeds. */
     var script: suspend FakeSession.(Long, File, () -> Boolean, (Float) -> Unit) -> DownloadResult = { id, dir, _, progress ->
         writeVideo(dir, id)
@@ -98,11 +106,14 @@ class FakeEnv : DownloadEnv {
         if (offline) throw SteamOfflineException("Can't reach Steam (no answer)")
         val s = FakeSession(0x57450002 + slot, this)
         sessions += s
-        return block(s)
+        val r = block(s)
+        if (checkCancelAfterBlock) currentCoroutineContext().ensureActive()
+        return r
     }
 
     override fun mediaScan(files: List<File>) {
         scanned += files.map { it.name }
+        onMediaScan()
     }
 
     companion object {
@@ -306,6 +317,23 @@ class DownloadQueueTest {
         assertEquals(JobState.CANCELLED, b.state)
         assertEquals(0, b.attempts)
         assertEquals(listOf(61L), env.downloadCalls)
+    }
+
+    /** 2B-L3: a Cancel after the complete marker (it surfaces as CancellationException leaving the session) leaves the job DONE. */
+    @Test
+    fun aCancelAfterTheCompleteMarkerLeavesTheJobDone() = runTest {
+        val env = FakeEnv().apply { checkCancelAfterBlock = true }
+        val q = queue(env)
+        env.onMediaScan = { q.cancel(81) }
+        q.enqueue(snap(81))
+        advanceUntilIdle()
+        val j = q.state.value.job(81)!!
+        assertEquals(JobState.DONE, j.state)
+        assertNull(j.errorCode)
+        assertEquals(100f, j.progress)
+        assertTrue(File(root(), "81/${ItemFolder.MARKER}").readText().contains("\"state\": \"complete\""))
+        assertFalse(j.cancelRequested)
+        assertFalse(q.isRunning)
     }
 
     @Test
