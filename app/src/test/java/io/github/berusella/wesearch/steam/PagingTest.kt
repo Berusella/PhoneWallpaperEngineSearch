@@ -545,4 +545,117 @@ class PagingTest {
         advanceUntilIdle()
         assertEquals(1030L, far.pager.state.value.items.first().id)
     }
+
+    // ---- review D-M1: a refresh under a size limit whose first Steam page shows nothing ------
+
+    @Test
+    fun refreshUnderALimitWithNothingOnTheFirstPageLoadsOn() = runTest {
+        val s = Setup(this)
+        s.fake.total = 10_000
+        s.fake.sizeOf = { id -> if (id <= 1100) big else 1_000_000 } // page 1 all too big
+        s.pager.show(small)
+        advanceUntilIdle()
+        assertEquals(100, s.pager.state.value.items.size)
+        val before = s.fake.calls.size
+        s.pager.refresh()
+        advanceUntilIdle()
+        val st = s.pager.state.value
+        assertEquals(listOf("*", "c1"), s.fake.calls.drop(before).map { it.second })
+        assertEquals(100, st.items.size)
+        assertEquals(100, st.hidden)
+        assertFalse(st.loading)
+        assertFalse(st.refreshing)
+        assertFalse(st.paused)
+        assertTrue(st.hasMore)
+    }
+
+    @Test
+    fun refreshUnderALimitWithEverythingTooBigEndsPausedNotOnTheSkeleton() = runTest {
+        val s = Setup(this)
+        s.fake.total = 10_000
+        s.fake.sizeOf = { big }
+        s.pager.show(small)
+        advanceUntilIdle()
+        val before = s.fake.calls.size
+        s.pager.refresh()
+        advanceUntilIdle()
+        val st = s.pager.state.value
+        // The fresh first page plus at most five more, like a first load.
+        assertEquals(1 + ResultsPager.MAX_EXTRA_PAGES, s.fake.calls.size - before)
+        assertTrue(st.items.isEmpty())
+        assertTrue(st.paused)
+        assertTrue(st.hasMore)
+        assertFalse(st.loading)
+        // Load more works from there.
+        s.pager.continueLoading()
+        advanceUntilIdle()
+        assertEquals(2 * (1 + ResultsPager.MAX_EXTRA_PAGES), s.fake.calls.size - before)
+    }
+
+    @Test
+    fun quietRefreshUnderALimitWithNothingOnTheFirstPageKeepsTheSavedGrid() = runTest {
+        val s = Setup(this)
+        s.fake.total = 10_000
+        var firstPageTooBig = false
+        s.fake.sizeOf = { id -> if (firstPageTooBig && id <= 1100) big else 1_000_000 }
+        s.pager.show(small)
+        advanceUntilIdle()
+        val snap = s.pager.snapshot(0, 1)!!
+        assertEquals(100, snap.items.size)
+        firstPageTooBig = true
+        val t = Setup(this, s.fake)
+        assertTrue(t.pager.restore(snap, small))
+        t.pager.refreshQuietly { true }
+        advanceUntilIdle()
+        val st = t.pager.state.value
+        assertEquals(100, st.items.size)
+        assertFalse(st.loading)
+        assertFalse(st.refreshing)
+        assertFalse(st.restored)
+    }
+
+    @Test
+    fun retryOfRestoredResultsUnderALimitNeverLeavesAnEmptyLoadingGrid() = runTest {
+        val s = Setup(this)
+        s.fake.total = 10_000
+        var firstPageTooBig = false
+        s.fake.sizeOf = { id -> if (firstPageTooBig && id <= 1100) big else 1_000_000 }
+        s.pager.show(small)
+        advanceUntilIdle()
+        val snap = s.pager.snapshot(0, 1)!!
+        firstPageTooBig = true
+        val t = Setup(this, s.fake)
+        t.pager.restore(snap, small)
+        s.fake.failNext = 1
+        t.pager.refreshQuietly { true }
+        advanceUntilIdle()
+        assertNotNull(t.pager.state.value.error)
+        t.pager.retry()
+        advanceUntilIdle()
+        val st = t.pager.state.value
+        assertTrue(st.items.isNotEmpty())
+        assertFalse(st.loading)
+        assertNull(st.error)
+    }
+
+    @Test
+    fun quietRefreshUnderALimitDoesNotShrinkALongerSavedGrid() = runTest {
+        val s = Setup(this)
+        s.fake.total = 100_000
+        s.fake.sizeOf = { id -> if (id % 20 == 0L) 3_000_000 else big } // 5 in every 100
+        s.pager.show(small)
+        advanceUntilIdle()
+        s.pager.loadMore()
+        advanceUntilIdle()
+        assertEquals(60, s.pager.state.value.items.size)
+        val snap = s.pager.snapshot(0, 1)!!
+        val t = Setup(this, s.fake)
+        assertTrue(t.pager.restore(snap, small))
+        t.pager.refreshQuietly { true }
+        advanceUntilIdle()
+        val st = t.pager.state.value
+        assertEquals(60, st.items.size)
+        assertFalse(st.restored)
+        assertEquals(1, s.fake.calls.size - 12)
+    }
 }
