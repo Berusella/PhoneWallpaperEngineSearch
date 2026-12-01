@@ -42,6 +42,12 @@ class SmallPartsTest {
         assertEquals(Fixtures.SCENE_JSON.replace("\"general\" : \r\n\t{", "\"general\" : \r\n\t{\r\n\t\t\"texturereduction\" : 2,"), out)
         val lf = "{\n\t\"general\" : {\n\t\t\"x\" : 1\n\t}\n}"
         assertEquals("{\n\t\"general\" : {\n\t\t\"texturereduction\" : 4,\n\t\t\"x\" : 1\n\t}\n}", String(SceneJson.addTextureReduction(lf.toByteArray(), 4)))
+        // C-L7: an empty general gets no trailing comma, and the result is JSON.
+        val empty = String(SceneJson.addTextureReduction("{\n\t\"general\" : {},\n\t\"objects\" : []\n}".toByteArray(), 2))
+        assertEquals("{\n\t\"general\" : {\n\t\t\"texturereduction\" : 2},\n\t\"objects\" : []\n}", empty)
+        assertTrue(MiniJson.parseOrNull(empty) != null)
+        val emptySpaced = String(SceneJson.addTextureReduction("{\n\t\"general\" : {\n\t}\n}".toByteArray(), 2))
+        assertTrue(emptySpaced, MiniJson.parseOrNull(emptySpaced) != null)
         for (bad in listOf("{\n\t\"camera\" : {}\n}", "{\n\t\"general\" : {\n\t\t\"texturereduction\" : 2\n\t}\n}", "{\n\t\t\"general\" : {}\n}")) {
             try {
                 SceneJson.addTextureReduction(bad.toByteArray(), 2)

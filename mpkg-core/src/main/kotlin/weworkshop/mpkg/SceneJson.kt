@@ -17,7 +17,10 @@ object SceneJson {
         val g = GENERAL.find(s) ?: throw IllegalStateException("no top-level general object in scene.json")
         val at = g.range.last + 1
         val nl = if (s.contains("\r\n")) "\r\n" else "\n"
-        val ins = "$nl\t\t\"texturereduction\" : $r,"
+        var next = at
+        while (next < s.length && s[next].isWhitespace()) next++
+        // An empty "general" takes the key without a comma (a trailing comma isn't JSON).
+        val ins = "$nl\t\t\"texturereduction\" : $r" + if (next < s.length && s[next] == '}') "" else ","
         return (s.substring(0, at) + ins + s.substring(at)).toByteArray(Charsets.UTF_8)
     }
 }
