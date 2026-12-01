@@ -144,7 +144,12 @@ class ResultsPager(
         loadNext()
     }
 
-    private fun loadNext() {
+    /**
+     * One load: Steam pages until [perPage] items are shown under the size limit (one page without
+     * a limit). [requested] and [alreadyShown] count a first page that was applied before (a
+     * refresh), so the whole load still asks for at most 1 + [MAX_EXTRA_PAGES] pages.
+     */
+    private fun loadNext(requested: Int = 0, alreadyShown: Int = 0) {
         val q = query ?: return
         val first = cursor ?: return
         val myGen = gen
@@ -153,8 +158,8 @@ class ResultsPager(
         job = scope.launch {
             var c = first
             try {
-                var requests = 0
-                var shown = 0
+                var requests = requested
+                var shown = alreadyShown
                 var paused = false
                 while (true) {
                     val page = repo.page(q, key, c)
@@ -250,7 +255,14 @@ class ResultsPager(
                 if (myGen != gen) return@launch
                 val s = _state.value
                 val visible = page.items.filter { SizeFilter.keeps(it, maxMb) }
-                val sameStart = visible.take(6).map { it.id } == s.items.take(6).map { it.id }
+                val sameStart = if (maxMb == null) {
+                    visible.take(6).map { it.id } == s.items.take(6).map { it.id }
+                } else {
+                    // Under a size limit one Steam page may show only a few items (or none):
+                    // compare what it has, so the saved, longer grid isn't cut to one page.
+                    val n = minOf(6, visible.size)
+                    visible.take(n).map { it.id } == s.items.take(n).map { it.id }
+                }
                 if (sameStart && s.items.size >= visible.size) {
                     _state.value = s.copy(total = page.total, refreshing = false, restored = false)
                 } else if (nearTop()) {
@@ -301,6 +313,11 @@ class ResultsPager(
             key = _state.value.key, items = items, total = page.total, hasMore = page.hasMore, maxSizeMb = maxMb, hidden = larger.size,
         )
         onChanged()
+        // Under a size limit the first page may show fewer than a screen (or nothing): go on like
+        // a first load, so the grid fills or ends paused with Load more, never on the skeleton.
+        if (maxMb != null && items.size < perPage && page.hasMore && cursor != null) {
+            loadNext(requested = 1, alreadyShown = items.size)
+        }
     }
 
     /** The current result set, trimmed for the disk cache; null when there is nothing to keep. */
