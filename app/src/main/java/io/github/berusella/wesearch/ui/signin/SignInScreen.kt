@@ -64,13 +64,37 @@ class SignInActions(
 /**
  * The form state lives with the caller (a screen on the back stack), so going from the
  * approval wait back to the form keeps what was typed. The password is never saved to a
- * bundle; it is cleared once Steam accepted it.
+ * bundle; it is cleared whenever an attempt ends, however it ends (signed in, wrong password,
+ * cancelled, failed), so the typed text doesn't stay in memory for the life of the screen.
  */
 class SignInForm {
     var username by mutableStateOf("")
     var password by mutableStateOf("")
     var preferCode by mutableStateOf(false)
     var showPassword by mutableStateOf(false)
+
+    private var wasSigningIn = false
+
+    /**
+     * The password for one attempt, taken out of the form: the connection gets its own char
+     * array (wiped when the attempt ends) and the field is emptied at once, so no copy of the
+     * typed text stays in Compose state while the attempt runs or after it.
+     */
+    fun takePassword(): CharArray {
+        val chars = password.toCharArray()
+        password = ""
+        showPassword = false
+        return chars
+    }
+
+    /** Feed every value of the connection's signingIn flag: the end of an attempt clears the password. */
+    fun onSigningIn(signingIn: Boolean) {
+        if (wasSigningIn && !signingIn) {
+            password = ""
+            showPassword = false
+        }
+        wasSigningIn = signingIn
+    }
 }
 
 /**
@@ -134,7 +158,7 @@ private fun Form(notice: String?, signingIn: Boolean, form: SignInForm, actions:
     if (notice != null) NoteBlock(notice)
     val canSubmit = !signingIn && form.username.isNotBlank() && form.password.isNotEmpty()
     val submit = {
-        if (canSubmit) actions.signIn(form.username, form.password.toCharArray(), form.preferCode)
+        if (canSubmit) actions.signIn(form.username, form.takePassword(), form.preferCode)
     }
     WeTextField(
         value = form.username,
