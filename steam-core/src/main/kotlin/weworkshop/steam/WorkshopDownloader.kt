@@ -30,7 +30,10 @@ import java.util.concurrent.atomic.AtomicLong
  *  - ordinary Workshop items (file type 0) are skipped as "unsupported file type First"
  *    -> see [allowWorkshopFileTypeZero];
  *  - bookkeeping in `.DepotDownloader/` it can't read (another tool's, or its own cut off by a
- *    crash) fails every download into that folder -> see [DownloadBookkeeping].
+ *    crash) fails every download into that folder -> see [DownloadBookkeeping];
+ *  - a chunk whose write fails is only logged, the depot still "completes" and is recorded
+ *    as installed, and the next run trusts the pre-allocated file -> [DownloadCompleteness]
+ *    checks sizes, and chunk checksums when an error was logged or nothing was written.
  *
  * Never throws (except for cancellation of the calling thread): every failure becomes a
  * [Result] with a one-line [Result.reason], and the exception goes to [onError] for the log.
@@ -175,9 +178,39 @@ class WorkshopDownloader(
         return when {
             files.isEmpty() -> Result(false, 0, 0, errors.firstOrNull() ?: "nothing was downloaded")
             depotsCompleted.get() == 0 && errors.isNotEmpty() -> Result(false, files.size, bytes, errors.first())
-            else -> Result(true, files.size, bytes, null).also {
-                if (errors.isNotEmpty()) out("note: ${errors.size} error(s) were logged and recovered from")
+            else -> {
+                if (errors.isNotEmpty()) out("note: ${errors.size} error(s) were logged during the download")
                 if (filesReported.get() == 0) out("note: no files were written in this run (already up to date?)")
+                confirmComplete(outputDir, files.size, bytes, errors.isNotEmpty() || filesReported.get() == 0, isCancelled)
+            }
+        }
+    }
+
+    /**
+     * The partial-download check: DepotDownloader's "completed" is not trusted alone (see
+     * [DownloadCompleteness]). Sizes are always checked; chunk checksums too when an error was
+     * logged (a dropped chunk write) or nothing was written (files trusted from the record).
+     * When the folder is not complete, the bookkeeping is moved aside so the next run checks
+     * every file and fetches what is missing.
+     */
+    private fun confirmComplete(outputDir: File, files: Int, bytes: Long, checksums: Boolean, isCancelled: () -> Boolean): Result {
+        if (checksums) out("checking the files against Steam's checksums")
+        val outcome = try {
+            DownloadCompleteness.check(outputDir, checksums, isCancelled)
+        } catch (e: Exception) {
+            onError("Checking the finished download failed", e)
+            return Result(false, files, bytes, "the finished download could not be checked (${describeFailure(e)})")
+        }
+        return when (outcome) {
+            is DownloadCompleteness.Outcome.Complete -> {
+                out("check: ${outcome.files} files complete${if (outcome.checksums) ", checksums match" else ""}")
+                Result(true, files, bytes, null)
+            }
+            DownloadCompleteness.Outcome.Cancelled -> Result(false, 0, 0, "cancelled")
+            is DownloadCompleteness.Outcome.Incomplete -> {
+                out("check: ${outcome.why}")
+                out(DownloadBookkeeping.moveAside(outputDir, "the download it records is not complete"))
+                Result(false, files, bytes, "the download is not complete: ${outcome.why}")
             }
         }
     }
