@@ -75,7 +75,7 @@ class DxtTest {
     @Test
     fun dxt1Colours() {
         // c0 red, c1 blue (c0 > c1: four colours); indices 0,1,2,3 on the first row, then all 0
-        val block = byteArrayOf(0x00, 0xF8.toByte(), 0x1F, 0x00, 0b11_10_01_00, 0, 0, 0)
+        val block = byteArrayOf(0x00, 0xF8.toByte(), 0x1F, 0x00, 0b11_10_01_00.toByte(), 0, 0, 0)
         val img = Dxt.decode(block, 4, 4, Tex.FORMAT_DXT1).px
         assertEquals(listOf(255, 0, 0, 255), px(img, 4, 0, 0))
         assertEquals(listOf(0, 0, 255, 255), px(img, 4, 1, 0))
@@ -83,7 +83,7 @@ class DxtTest {
         assertEquals(listOf(85, 0, 170, 255), px(img, 4, 3, 0))
         assertEquals(listOf(255, 0, 0, 255), px(img, 4, 3, 3))
         // c0 <= c1: three colours and transparent black
-        val punch = byteArrayOf(0x1F, 0x00, 0x00, 0xF8.toByte(), 0b11_10_01_00, 0, 0, 0)
+        val punch = byteArrayOf(0x1F, 0x00, 0x00, 0xF8.toByte(), 0b11_10_01_00.toByte(), 0, 0, 0)
         val p = Dxt.decode(punch, 4, 4, Tex.FORMAT_DXT1).px
         assertEquals(listOf(127, 0, 127, 255), px(p, 4, 2, 0))
         assertEquals(listOf(0, 0, 0, 0), px(p, 4, 3, 0))
