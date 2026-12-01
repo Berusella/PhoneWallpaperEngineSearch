@@ -695,6 +695,8 @@ private fun SignInRoute(graph: AppGraph, actions: ScreenActions, onBack: () -> U
     val signingIn by graph.connection.signingIn.collectAsStateWithLifecycle()
     val conn by graph.connection.state.collectAsStateWithLifecycle()
     val form = remember { SignInForm() }
+    // Any end of an attempt (signed in, refused, cancelled, failed) clears the typed password.
+    LaunchedEffect(signingIn) { form.onSigningIn(signingIn) }
     // Signed in during this visit: clear the password and go back to where the user came from.
     var startedSignedIn by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(session is SessionState.SignedIn) {
