@@ -69,14 +69,19 @@ fun PresetDialogContent(
         null -> Unit
         PresetDialog.Save -> {
             val existing = Presets.find(presets, ui.dialogText)
+            val full = Presets.isFullFor(presets, ui.dialogText)
             NameDialog(
                 title = "Save preset",
                 text = ui.dialogText,
                 onText = { ui.dialogText = it },
-                note = existing?.let { "A preset named “${it.name}” exists. Saving replaces it." },
-                noteWarn = existing != null,
+                note = when {
+                    existing != null -> "A preset named “${existing.name}” exists. Saving replaces it."
+                    full -> "${Presets.MAX_PRESETS} presets is the limit. Delete one first, or type the name of one to replace it."
+                    else -> null
+                },
+                noteWarn = existing != null || full,
                 confirm = if (existing != null) "Replace" else "Save",
-                enabled = Presets.cleanName(ui.dialogText).isNotEmpty(),
+                enabled = Presets.cleanName(ui.dialogText).isNotEmpty() && !full,
                 onConfirm = {
                     actions.onSavePreset(ui.dialogText)
                     close()
@@ -204,7 +209,7 @@ private fun NameDialog(
             Text(note, style = WeType.caption, color = if (noteWarn) WeColors.warn else WeColors.text2, modifier = Modifier.padding(end = WeSpacing.gutter))
         } else {
             Text(
-                "Keeps tags, Combine, sort and search text. Up to ${Presets.MAX_NAME} characters.",
+                "Keeps tags, Combine, file size, sort and search text. Up to ${Presets.MAX_NAME} characters.",
                 style = WeType.caption, color = WeColors.text2, modifier = Modifier.padding(end = WeSpacing.gutter),
             )
         }

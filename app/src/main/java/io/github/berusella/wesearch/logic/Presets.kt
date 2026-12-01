@@ -50,6 +50,12 @@ object Presets {
         return list + Preset(newId, n, state)
     }
 
+    /**
+     * True when saving under [name] would change nothing because [MAX_PRESETS] exist and no
+     * preset has that name (replacing one by name still works). The save dialog says so.
+     */
+    fun isFullFor(list: List<Preset>, name: String?): Boolean = list.size >= MAX_PRESETS && find(list, name) == null
+
     fun renamePreset(list: List<Preset>, id: String, name: String?): List<Preset> {
         val n = cleanName(name)
         if (n.isEmpty()) return list
