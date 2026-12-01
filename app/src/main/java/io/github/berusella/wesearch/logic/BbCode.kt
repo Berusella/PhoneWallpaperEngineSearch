@@ -46,8 +46,15 @@ object BbCode {
     /** Deeper nesting is ignored: the extra tags are dropped, their text stays (BB_MAX_DEPTH). */
     const val MAX_DEPTH = 20
 
+    /**
+     * Longest tag argument ([url=...], [previewyoutube=...]). A longer one is not a tag and stays
+     * text. Kept URL-sized because every failed tag match rescans up to this many characters, so
+     * a description of "[a=[a=[a=..." costs input length times this cap.
+     */
+    const val MAX_TAG_ARG = 300
+
     // Tag names up to 14 characters (core.js allows 10, which misses Steam's [previewyoutube]).
-    private val TAG = Regex("""\[(/?)([a-zA-Z0-9*]{1,14})(?:=([^\]\n]{0,2000}))?]""")
+    private val TAG = Regex("""\[(/?)([a-zA-Z0-9*]{1,14})(?:=([^\]\n]{0,""" + MAX_TAG_ARG + """}))?]""")
     private val URL = Regex("""^https?://[^\s\x00-\x1f\x7f<>"'\[\]]{1,2000}$""", RegexOption.IGNORE_CASE)
     private val AUTOLINK = Regex("""https?://[^\s\[\]]+""", RegexOption.IGNORE_CASE)
     private val YOUTUBE_ID = Regex("^[\\w-]{5,20}$")

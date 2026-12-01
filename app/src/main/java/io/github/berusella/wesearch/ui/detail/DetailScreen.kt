@@ -33,11 +33,13 @@ import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -78,6 +80,8 @@ import io.github.berusella.wesearch.ui.theme.WeSpacing
 import io.github.berusella.wesearch.ui.theme.WeType
 import weworkshop.steam.RecordLine
 import weworkshop.steam.WorkshopItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Everything the detail screen can ask for; AppRoot wires it to the app graph and the activity. */
 class DetailActions(
@@ -463,6 +467,9 @@ private fun Tags(tags: List<String>, onTag: (String) -> Unit, pad: Modifier) {
     }
 }
 
+/** Descriptions up to this many characters are parsed in composition; longer ones on Dispatchers.Default. */
+private const val INLINE_PARSE_MAX = 2_000
+
 /** The description from BBCode; collapsed to about eight lines with a hairline and Show more (no fade). */
 @Composable
 private fun Description(ui: DetailUi, onOpenUrl: (String) -> Unit, initialExpanded: Boolean, pad: Modifier) {
@@ -474,8 +481,17 @@ private fun Description(ui: DetailUi, onOpenUrl: (String) -> Unit, initialExpand
             text == null -> SkeletonLines(4)
             text.isBlank() -> Text("No description.", style = WeType.body, color = WeColors.text2, modifier = Modifier.testTag(DETAIL_DESCRIPTION_LOADED_TAG))
             else -> {
-                val blocks = remember(text) { BbRender.blocks(BbCode.parse(text), onOpenUrl) }
-                Collapsible(blocks, initialExpanded, Modifier.testTag(DETAIL_DESCRIPTION_LOADED_TAG))
+                // Long descriptions are parsed off the main thread (a hostile one costs regex
+                // time); short ones right away, so the screen doesn't flash a skeleton.
+                val open by rememberUpdatedState(onOpenUrl)
+                val parsed = remember(text) {
+                    mutableStateOf(if (text.length <= INLINE_PARSE_MAX) BbRender.blocks(BbCode.parse(text)) { open(it) } else null)
+                }
+                LaunchedEffect(text) {
+                    if (parsed.value == null) parsed.value = withContext(Dispatchers.Default) { BbRender.blocks(BbCode.parse(text)) { open(it) } }
+                }
+                val b = parsed.value
+                if (b == null) SkeletonLines(4) else Collapsible(b, initialExpanded, Modifier.testTag(DETAIL_DESCRIPTION_LOADED_TAG))
             }
         }
     }
