@@ -358,6 +358,7 @@ class DownloadQueue(
                 return
             }
             val limit = concurrency().coerceIn(1, 2)
+            var startedOne = false
             while (true) {
                 val id = DownloadJobs.next(_state.value, limit, runs.keys) ?: break
                 val slot = (0 until limit).first { s -> runs.values.none { it.slot == s } }
@@ -369,8 +370,9 @@ class DownloadQueue(
                 run.coroutine = co
                 // A run cancelled before its coroutine started never runs its body: finish it here.
                 co.invokeOnCompletion { finish(id, run, stoppedOutcome(run) ?: Outcome(JobState.CANCELLED, "cancelled", Reasons.CANCELLED)) }
+                startedOne = true
             }
-            syncRunning()
+            syncRunning(newJob = startedOne)
             publishSummary()
         }
         save()
@@ -382,10 +384,14 @@ class DownloadQueue(
         publishSummary()
     }
 
-    /** Caller holds [lock]. */
-    private fun syncRunning() {
+    /**
+     * Caller holds [lock]. [newJob]: a job just started, so `true` is reported again even when jobs
+     * were running before: the wake lock is taken per job, with the job's own time limit, not once
+     * for a whole batch that may run longer than the lock's expiry (review 1, B-L3).
+     */
+    private fun syncRunning(newJob: Boolean = false) {
         val now = runs.isNotEmpty()
-        if (now != runningNotified) {
+        if (now != runningNotified || (now && newJob)) {
             runningNotified = now
             onRunningChanged(now)
         }

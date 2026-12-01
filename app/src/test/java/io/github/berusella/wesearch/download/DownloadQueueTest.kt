@@ -684,4 +684,17 @@ class DownloadQueueTest {
         assertEquals(JobState.DONE, q.state(501))
         assertEquals(JobState.DONE, q.state(502))
     }
+
+    /** Review 1, B-L3: the wake lock is taken again for every job, not once for a batch that can outlast it. */
+    @Test
+    fun theWakeLockIsRenewedForEachJob() = runTest {
+        val env = FakeEnv()
+        val q = queue(env)
+        q.enqueue(snap(601))
+        q.enqueue(snap(602))
+        q.enqueue(snap(603))
+        advanceUntilIdle()
+        assertTrue((601L..603L).all { q.state(it) == JobState.DONE })
+        assertEquals(listOf(true, true, true, false), running)
+    }
 }
