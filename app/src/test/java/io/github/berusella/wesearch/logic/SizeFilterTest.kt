@@ -199,4 +199,25 @@ class SizeFilterTest {
         // Four digits before the separator can't be a thousands group of this kind.
         assertEquals(Parsed.Value(1000.125), SizeFilter.parse("1000.125"))
     }
+
+    @Test
+    fun aLimitTheAppWritesIsNeverFlagged() { // review 2C-L5
+        // A saved or preset limit with three decimals is shown as the app writes it, without the thousands line.
+        for (mb in listOf(1.125, 12.345, 999.999, 2.346, 1.0, 5.0, 0.125, 1000.125)) {
+            assertEquals(SizeFilter.Field(SizeFilter.number(mb), null), SizeFilter.field("", mb))
+        }
+        assertEquals(SizeFilter.Field("1.125", null), SizeFilter.field("", SizeFilter.clean(1.1250001)))
+        // Text the field set stays as typed and is fine.
+        assertEquals(SizeFilter.Field("5.0", null), SizeFilter.field("5.0", 5.0))
+        // Typed by the user, a separator before three digits is still refused, not read as 1 MB.
+        for (t in listOf("1,000", "1.000", "1.125")) {
+            assertEquals(t, SizeFilter.Field(t, SizeFilter.THOUSANDS_MESSAGE), SizeFilter.field(t, 2.0))
+        }
+        // Other wrong entries keep their message; an empty field with no limit is empty.
+        assertEquals("0", SizeFilter.field("0", 2.0).text)
+        assertNotEquals(null, SizeFilter.field("0", 2.0).problem)
+        assertEquals(SizeFilter.Field("", null), SizeFilter.field("", null))
+        // Stale typed text (the limit was changed elsewhere) gives way to the committed limit.
+        assertEquals(SizeFilter.Field("1.125", null), SizeFilter.field("7", 1.125))
+    }
 }

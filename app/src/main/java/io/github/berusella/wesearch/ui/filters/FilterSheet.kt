@@ -473,14 +473,7 @@ private fun WebAppSwitch(on: Boolean, onChange: (Boolean) -> Unit) {
 @Composable
 private fun SizeSection(maxMb: Double?, onMaxSize: (Double?) -> Unit) {
     var text by remember { mutableStateOf("") }
-    val parsed = SizeFilter.parse(text)
-    val shown = when {
-        parsed is SizeFilter.Parsed.Value && parsed.mb == maxMb -> text // the field set the value ("5.0" stays as typed)
-        parsed is SizeFilter.Parsed.Invalid -> text // a wrong entry being corrected (the last good value stays)
-        maxMb != null -> SizeFilter.number(maxMb) // from the committed filter or a preset
-        else -> "" // empty, or an older entry undone by Clear all or Defaults
-    }
-    val problem = (SizeFilter.parse(shown) as? SizeFilter.Parsed.Invalid)?.message
+    val (shown, problem) = SizeFilter.field(text, maxMb)
     Column(Modifier.fillMaxWidth()) {
         HorizontalDivider(thickness = WeSpacing.hairline, color = WeColors.line, modifier = Modifier.padding(top = WeSpacing.row))
         SectionTitle("File size")

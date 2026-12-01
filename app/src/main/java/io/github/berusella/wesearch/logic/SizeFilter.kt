@@ -78,6 +78,29 @@ object SizeFilter {
         return Parsed.Value(v.toDouble())
     }
 
+    /** What the size field shows ([text]) and the line under it ([problem], null for none). */
+    data class Field(val text: String, val problem: String?)
+
+    /**
+     * The field for what the user [typed] (the field's own text) and the committed limit
+     * [maxMb]. Typed text is shown as typed when it set the limit or is being corrected;
+     * otherwise the limit is shown as [number] writes it, or nothing.
+     *
+     * Only typed text is judged. A limit the app writes out itself is never flagged: "1.125"
+     * for a saved 1.125 MB limit is not a thousands separator (review 2C-L5). Typed by the
+     * user, "1.125" (like "1,000" or "1.000") is still refused with [THOUSANDS_MESSAGE], since
+     * the field can't tell it from 1125 written with a separator.
+     */
+    fun field(typed: String, maxMb: Double?): Field {
+        val parsed = parse(typed)
+        return when {
+            parsed is Parsed.Value && parsed.mb == maxMb -> Field(typed, null) // the field set the value ("5.0" stays as typed)
+            parsed is Parsed.Invalid -> Field(typed, parsed.message) // a wrong entry being corrected (the last good value stays)
+            maxMb != null -> Field(number(maxMb), null) // from the committed filter or a preset
+            else -> Field("", null) // empty, or an older entry undone by Clear all or Defaults
+        }
+    }
+
     /** "12 larger items hidden" (null when nothing is hidden). */
     fun hiddenText(hidden: Int): String? = when {
         hidden <= 0 -> null
