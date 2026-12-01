@@ -28,7 +28,10 @@ class JsonStore<T>(
             JSON.decodeFromString(serializer, text)
         } catch (e: Exception) {
             log("${file.name} could not be read (${e.javaClass.simpleName}); starting from defaults")
-            val aside = File(file.path + ".corrupt")
+            // A free slot first, so a second bad read doesn't remove the only copy of the first; the
+            // last slot is replaced once all three are taken (review 1, B-L12).
+            val slots = listOf(".corrupt", ".corrupt.2", ".corrupt.3").map { File(file.path + it) }
+            val aside = slots.firstOrNull { !it.exists() } ?: slots.last()
             aside.delete()
             if (!file.renameTo(aside)) file.delete()
             null
