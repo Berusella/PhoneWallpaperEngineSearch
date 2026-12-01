@@ -599,7 +599,7 @@ object SceneConverter {
         var heavyNote = false
         val scene = sceneText
         if (heavy.isNotEmpty() && scene != null) {
-            val used = HeavyShader.fullScreenFragments(scene) { jsonTexts[it.lowercase(Locale.ROOT)] }.map { it.lowercase(Locale.ROOT) }
+            val used = HeavyShader.fullScreenFragments(scene, check) { jsonTexts[it.lowercase(Locale.ROOT)] }.map { it.lowercase(Locale.ROOT) }
             for (name in used) {
                 val h = heavy[name] ?: continue
                 heavyNote = true

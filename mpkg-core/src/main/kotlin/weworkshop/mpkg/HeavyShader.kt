@@ -106,27 +106,52 @@ object HeavyShader {
      * have it, e.g. Wallpaper Engine's own effects). A layer counts as full-screen when it is a
      * composition or full-screen layer, or covers at least 90 % of the scene in both directions.
      * Passes that render into a reduced buffer (an fbo with "scale" 2 or more) don't count.
+     *
+     * Each effect and material file is read and parsed at most once (the result is a set, so a
+     * second reference adds nothing). At most [MAX_FILES] files and [MAX_PARSED_CHARS] characters
+     * are parsed and at most [MAX_PASSES] passes looked at; past any of these the check just sees
+     * less. [check] runs per object, effect reference, pass and parsed file, and may throw to
+     * cancel (review 2C-M1).
      */
-    fun fullScreenFragments(sceneJson: String, read: (String) -> String?): Set<String> {
+    fun fullScreenFragments(sceneJson: String, check: () -> Unit, read: (String) -> String?): Set<String> {
         val root = MiniJson.parseOrNull(sceneJson) as? Map<*, *> ?: return emptySet()
         val proj = (root["general"] as? Map<*, *>)?.get("orthogonalprojection") as? Map<*, *>
         val pw = (proj.obj("width") as? MiniJson.Num)?.text?.toDoubleOrNull()
         val ph = (proj.obj("height") as? MiniJson.Num)?.text?.toDoubleOrNull()
         val out = LinkedHashSet<String>()
+        val seenEffects = HashSet<String>()
+        val seenMaterials = HashSet<String>()
+        var parsed = 0
+        var parsedChars = 0L
+        var passes = 0
+        fun parse(name: String): Any? {
+            check()
+            if (parsed >= MAX_FILES || parsedChars >= MAX_PARSED_CHARS) return null
+            val text = read(name) ?: return null
+            parsed++
+            parsedChars += text.length
+            return MiniJson.parseOrNull(text)
+        }
         for (o in root["objects"] as? List<*> ?: emptyList<Any?>()) {
+            check()
             val effects = (o as? Map<*, *>)?.get("effects") as? List<*> ?: continue
             if (!fullScreen(o, pw, ph)) continue
             for (e in effects) {
+                check()
                 val file = e.str("file") ?: continue
-                val effect = read(file)?.let { MiniJson.parseOrNull(it) } ?: continue
+                if (!seenEffects.add(file)) continue
+                val effect = parse(file) ?: continue
                 val reduced = (effect.obj("fbos") as? List<*>).orEmpty()
                     .filter { ((it.obj("scale") as? MiniJson.Num)?.text?.toDoubleOrNull() ?: 1.0) >= 2.0 }
                     .mapNotNull { it.str("name") }.toSet()
                 for (pass in effect.obj("passes") as? List<*> ?: emptyList<Any?>()) {
+                    check()
+                    if (++passes > MAX_PASSES) return out
                     // A pass into a half- or quarter-size buffer is not per screen pixel.
                     if (pass.str("target")?.let { it in reduced } == true) continue
                     val material = pass.str("material") ?: continue
-                    val mat = read(material)?.let { MiniJson.parseOrNull(it) } ?: continue
+                    if (!seenMaterials.add(material)) continue
+                    val mat = parse(material) ?: continue
                     for (mp in mat.obj("passes") as? List<*> ?: emptyList<Any?>()) {
                         val shader = mp.str("shader") ?: continue
                         out += "shaders/$shader.frag"
@@ -136,6 +161,14 @@ object HeavyShader {
         }
         return out
     }
+
+    /** As above, without a cancel check. */
+    fun fullScreenFragments(sceneJson: String, read: (String) -> String?): Set<String> = fullScreenFragments(sceneJson, {}, read)
+
+    /** Bounds of [fullScreenFragments]: real scenes use a few dozen effect and material files and passes. */
+    const val MAX_FILES = 512
+    const val MAX_PASSES = 4096
+    const val MAX_PARSED_CHARS = 16L * 1024 * 1024
 
     private fun fullScreen(o: Map<*, *>, pw: Double?, ph: Double?): Boolean {
         if (o.obj("fullscreen") == true) return true

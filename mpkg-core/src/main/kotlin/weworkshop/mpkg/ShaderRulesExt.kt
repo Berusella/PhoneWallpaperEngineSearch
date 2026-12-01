@@ -155,13 +155,37 @@ object BuiltinRedefinitionRule : ShaderRule {
         "fract" to Pattern.compile("return\\s+(\\w+)\\s*-\\s*floor\\s*\\(\\s*\\1\\s*\\)\\s*;"),
     )
 
-    override fun apply(text: String): Pair<String, Int> {
+    override fun apply(text: String): Pair<String, Int> = apply(text, ShaderStage.OTHER) {}
+
+    /**
+     * The first `type fn(...) {` at a line start, as the pattern `^[ \t]*(?:const[ \t]+)?\w+[ \t]+fn[ \t]*\([^)]*\)\s*\{`
+     * would find it, in linear time: as a single regex, `[^)]*` ran to the end of the file from
+     * every candidate line (a 250 KB file of `a fract(` lines took over a minute, review 2C-L3).
+     * Returns (start, index of the `{`), or null. [check] runs per candidate.
+     */
+    private fun findDefinition(t: String, fn: String, check: () -> Unit): Pair<Int, Int>? {
+        val head = Pattern.compile("(?m)^[ \\t]*(?:const[ \\t]+)?\\w+[ \\t]+" + fn + "[ \\t]*\\(").matcher(t)
+        var paren = -1 // the first ')' at or after the last candidate's '(' (candidates only move forward)
+        var failedParen = -1 // a ')' already known not to be followed by `\s*{`
+        while (head.find()) {
+            check()
+            if (paren < head.end()) paren = t.indexOf(')', head.end())
+            if (paren < 0) return null
+            if (paren == failedParen) continue
+            var k = paren + 1
+            while (k < t.length && (t[k] == ' ' || t[k] == '\t' || t[k] == '\n' || t[k] == '\u000B' || t[k] == '\u000C' || t[k] == '\r')) k++
+            if (k < t.length && t[k] == '{') return head.start() to k
+            failedParen = paren
+        }
+        return null
+    }
+
+    override fun apply(text: String, stage: ShaderStage, check: () -> Unit): Pair<String, Int> {
         var t = text
         var n = 0
         for ((fn, same) in SAME_AS_BUILTIN) {
-            val mm = Pattern.compile("(?m)^[ \\t]*(?:const[ \\t]+)?\\w+[ \\t]+" + fn + "[ \\t]*\\([^)]*\\)\\s*\\{").matcher(t)
-            if (!mm.find() || GlslText.commentMask(t)[mm.start()]) continue
-            val open = mm.end() - 1
+            val (start, open) = findDefinition(t, fn, check) ?: continue
+            if (GlslText.commentMask(t)[start]) continue
             var depth = 0
             var close = -1
             for (i in open until t.length) {
@@ -177,7 +201,7 @@ object BuiltinRedefinitionRule : ShaderRule {
             if (!same.matcher(body).matches()) continue
             var end = close + 1
             if (end < t.length && t[end] == '\n') end++
-            t = t.substring(0, mm.start()) + MARK + fn + "()\n" + t.substring(end)
+            t = t.substring(0, start) + MARK + fn + "()\n" + t.substring(end)
             n++
         }
         return t to n

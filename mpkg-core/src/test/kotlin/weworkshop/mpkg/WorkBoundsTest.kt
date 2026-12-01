@@ -95,4 +95,78 @@ class WorkBoundsTest {
         assertTrue(r.notes.toString(), r.notes.any { it.contains("too large to adjust") })
         assertTrue(java.util.Arrays.equals(big, Fixtures.readMpkg(r.out).second["shaders/effects/big.frag"]))
     }
+
+    // Review 2C-M1: effect and material JSON is parsed once per file, the passes looked at are
+    // capped, and Cancel reaches the loop. Asserted on the work done, not on time.
+    @Test
+    fun fullScreenFragmentsParsesEachFileOnce() {
+        val effect = "{\"passes\":[" + (1..200).joinToString(",") { "{\"material\":\"materials/m.json\"}" } + "]}"
+        val material = "{\"passes\":[{\"shader\":\"fx/heavy\"}],\"pad\":\"" + "x".repeat(100_000) + "\"}"
+        val refs = (1..1000).joinToString(",") { "{\"file\":\"effects/e.json\"}" }
+        val scene = "{\"general\":{},\"objects\":[{\"fullscreen\":true,\"effects\":[$refs]},{\"fullscreen\":true,\"effects\":[$refs]}]}"
+        val reads = HashMap<String, Int>()
+        val out = HeavyShader.fullScreenFragments(scene) { name ->
+            reads[name] = (reads[name] ?: 0) + 1
+            if (name.startsWith("effects/")) effect else material
+        }
+        assertEquals(setOf("shaders/fx/heavy.frag"), out)
+        assertEquals(mapOf("effects/e.json" to 1, "materials/m.json" to 1), reads)
+    }
+
+    @Test
+    fun fullScreenFragmentsIsBoundedAndCancellable() {
+        // Every pass names a different material: the reads stop at the caps.
+        val effect = "{\"passes\":[" + (1..20_000).joinToString(",") { "{\"material\":\"materials/m$it.json\"}" } + "]}"
+        val scene = "{\"general\":{},\"objects\":[{\"fullscreen\":true,\"effects\":[{\"file\":\"effects/e.json\"}]}]}"
+        var reads = 0
+        HeavyShader.fullScreenFragments(scene) { name ->
+            reads++
+            if (name.startsWith("effects/")) effect else "{\"passes\":[{\"shader\":\"fx/a\"}]}"
+        }
+        assertTrue("$reads reads", reads <= HeavyShader.MAX_FILES)
+        // Many distinct effect names, each a large file: the character budget stops the parsing.
+        val big = "{\"passes\":[],\"pad\":\"" + "x".repeat(1_000_000) + "\"}"
+        val many = (1..100).joinToString(",") { "{\"file\":\"effects/e$it.json\"}" }
+        var parsedChars = 0L
+        HeavyShader.fullScreenFragments("{\"general\":{},\"objects\":[{\"fullscreen\":true,\"effects\":[$many]}]}") {
+            parsedChars += big.length
+            big
+        }
+        assertTrue("$parsedChars characters read", parsedChars <= HeavyShader.MAX_PARSED_CHARS + big.length)
+        // Cancel is honoured inside the loop.
+        var calls = 0
+        try {
+            HeavyShader.fullScreenFragments(scene, { if (++calls > 50) throw ConvertCancelledException() }) { name ->
+                if (name.startsWith("effects/")) effect else "{\"passes\":[{\"shader\":\"fx/a\"}]}"
+            }
+            fail("not cancelled")
+        } catch (e: ConvertCancelledException) {
+            // expected
+        }
+    }
+
+    // Review 2C-L3: the fract-redefinition search is linear and calls check per candidate.
+    @Test
+    fun builtinRedefinitionSearchIsLinearAndCancellable() {
+        val lines = "a fract(\n".repeat(28_000) // about 250 KB, every line a candidate
+        for (src in listOf(lines, lines + ")\n", lines + ") x\n")) {
+            var calls = 0
+            val t = ms { assertEquals(0, BuiltinRedefinitionRule.apply(src, ShaderStage.FRAGMENT) { calls++ }.second) }
+            assertTrue("took $t ms", t < 5000)
+            assertTrue("$calls checks", calls <= 28_000)
+        }
+        // The whole patcher on the same file (within its size and line limits).
+        val t = ms { ShaderPatcher.patch(lines.toByteArray(), stage = ShaderStage.FRAGMENT) }
+        assertTrue("took $t ms", t < 10_000)
+        var calls = 0
+        try {
+            BuiltinRedefinitionRule.apply(lines + ")\n", ShaderStage.FRAGMENT) { if (++calls > 100) throw ConvertCancelledException() }
+            fail("not cancelled")
+        } catch (e: ConvertCancelledException) {
+            // expected
+        }
+        // A real redefinition is still found and removed.
+        val real = "float k(float x) { return x; }\nfloat fract(float x)\n{\n\treturn x - floor(x);\n}\nvoid main() {}\n"
+        assertEquals(1, BuiltinRedefinitionRule.apply(real, ShaderStage.FRAGMENT) {}.second)
+    }
 }
