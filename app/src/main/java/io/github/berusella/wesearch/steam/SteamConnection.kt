@@ -156,6 +156,11 @@ class SteamConnection(
     @Volatile var connects = 0
         private set
 
+    /** Unknown token-logon failures in a row (see [LogonResults.UNKNOWN_LIMIT]). */
+    @Volatile private var unknownFailures = 0
+    /** The saved login is kept but not used until a sign-in or Retry (too many unknown failures). */
+    @Volatile private var loginSetAside = false
+
     @Volatile private var authJob: Job? = null
     @Volatile private var authFlow: CredentialsAuthFlow? = null
     @Volatile private var selfTestDone = false
@@ -233,7 +238,7 @@ class SteamConnection(
      * With [retainForCaller] the result is already retained once for the caller.
      */
     private suspend fun establish(requireUser: Boolean, retainForCaller: Boolean = false): Live {
-        var login: SavedLogin? = loadLogin()
+        var login: SavedLogin? = loadLogin(requireUser)
         if (requireUser && login == null) throw NotSignedInException(needsLogin.value ?: "Not signed in to Steam")
         var lastProblem = "no answer"
         var lastCause: Throwable? = null
@@ -255,9 +260,21 @@ class SteamConnection(
                 log("Logon result${if (login == null) " (anonymous)" else ""}: ${r.describe}")
                 if (!r.ok) {
                     closeQuietly(h)
-                    if (login != null && r.result !in LogonResults.TRANSIENT) {
+                    if (login != null && r.result !in LogonResults.REJECTED && r.result !in LogonResults.TRANSIENT &&
+                        countUnknownFailure("Steam answered the logon with ${r.describe}")
+                    ) {
+                        // Set aside: kept on disk, not used again until a sign-in or Retry.
+                        if (requireUser) {
+                            _link.value = LinkState.Down
+                            throw NotSignedInException(needsLogin.value ?: "Sign in again")
+                        }
+                        login = null
+                        continue // same attempt number, anonymously
+                    }
+                    if (login != null && r.result in LogonResults.REJECTED) {
                         tokens.delete()
                         _hasLogin.value = false
+                        unknownFailures = 0
                         val why = "Steam rejected the saved login (${r.describe}). Sign in again."
                         needsLogin.value = why
                         log("Steam rejected the saved login; it was deleted")
@@ -272,6 +289,7 @@ class SteamConnection(
                     attempt++
                     continue
                 }
+                if (login != null) unknownFailures = 0
                 val lic = if (login != null) runInterruptible { h.awaitLicenses(logonTimeoutSec) } else emptyList()
                 if (login != null) log("Licenses: ${lic.size}")
                 val l = Live(h, user = login != null, licenses = lic, epoch = myEpoch, closer = ::closeLater)
@@ -301,14 +319,27 @@ class SteamConnection(
         throw SteamOfflineException("Can't reach Steam ($lastProblem)", lastCause)
     }
 
-    private fun loadLogin(): SavedLogin? {
+    /**
+     * The saved login, or null without one (or while it is set aside). Deletes it only when
+     * it is definitely damaged; a failure that may pass keeps it: browsing goes on
+     * anonymously, a download waits ([SteamOfflineException]) and the failure counts like an
+     * unknown logon result.
+     */
+    private fun loadLogin(requireUser: Boolean): SavedLogin? {
+        if (loginSetAside) return null
         val login = try {
             tokens.load()
-        } catch (e: Exception) {
+        } catch (e: CorruptLoginException) {
             logError("The saved login could not be decrypted; deleting it", e)
             tokens.delete()
             _hasLogin.value = false
             needsLogin.value = "The saved login could not be read. Sign in again."
+            return null
+        } catch (e: Exception) {
+            logError("The saved login could not be read right now; it is kept", e)
+            if (!countUnknownFailure("reading the saved login failed (${e.javaClass.simpleName})") && requireUser) {
+                throw SteamOfflineException("The saved login could not be read right now", e)
+            }
             return null
         }
         _hasLogin.value = login != null
@@ -317,6 +348,22 @@ class SteamConnection(
             addSecret(login.accountName, "account")
         }
         return login
+    }
+
+    /**
+     * Counts one unknown failure with the saved login. True when that reached the limit and
+     * the login was set aside (needs-login shown, token kept).
+     */
+    private fun countUnknownFailure(what: String): Boolean {
+        val n = ++unknownFailures
+        if (n < LogonResults.UNKNOWN_LIMIT) {
+            log("Saved login: $what; kept (unknown failure $n of ${LogonResults.UNKNOWN_LIMIT})")
+            return false
+        }
+        loginSetAside = true
+        needsLogin.value = "Steam keeps refusing the saved login ($what). Sign in again."
+        log("Saved login: $what; $n unknown failures in a row, not using it until the next sign-in or Retry (it is kept)")
+        return true
     }
 
     /** Makes [l] the live connection; the old one is retired. False if a sign-out happened since [l] began. */
@@ -450,6 +497,8 @@ class SteamConnection(
                     (epoch == myEpoch && isActive).also {
                         if (it) {
                             _hasLogin.value = true
+                            loginSetAside = false
+                            unknownFailures = 0
                             needsLogin.value = null
                         }
                     }
@@ -552,6 +601,11 @@ class SteamConnection(
     /** Signs in with the saved login now (account screen Retry). */
     fun retrySavedLogin() {
         _notice.value = null
+        if (loginSetAside) {
+            loginSetAside = false
+            unknownFailures = 0
+            needsLogin.value = null
+        }
         scope.launch {
             try {
                 withSession(requireUser = true) { }
@@ -587,6 +641,8 @@ class SteamConnection(
         }
         tokens.delete()
         _hasLogin.value = false
+        loginSetAside = false
+        unknownFailures = 0
         old?.retire()
         if (old != null) _link.value = LinkState.Down
         if (why != null) {
