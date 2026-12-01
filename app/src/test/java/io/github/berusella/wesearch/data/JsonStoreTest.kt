@@ -52,6 +52,25 @@ class JsonStoreTest {
         assertEquals(Sample("fresh"), store.read())
     }
 
+    /** Review 1, B-L12: a second bad file doesn't replace the first one moved aside. */
+    @Test
+    fun aSecondCorruptFileKeepsTheFirst() {
+        val f = File(tmp.root, "fav.json")
+        val store = JsonStore(f, Sample.serializer())
+        f.writeText("first bad")
+        assertNull(store.read())
+        f.writeText("second bad")
+        assertNull(store.read())
+        assertEquals("first bad", File(f.path + ".corrupt").readText())
+        assertEquals("second bad", File(f.path + ".corrupt.2").readText())
+        f.writeText("third bad")
+        assertNull(store.read())
+        f.writeText("fourth bad")
+        assertNull(store.read())
+        assertEquals("first bad", File(f.path + ".corrupt").readText())
+        assertEquals("fourth bad", File(f.path + ".corrupt.3").readText())
+    }
+
     @Test
     fun wrongShapeIsTreatedAsCorrupt() {
         val f = File(tmp.root, "shape.json")
