@@ -361,7 +361,7 @@ fun countText(results: BrowseResults, link: LinkState): String {
 /** The end of the grid after a load stopped at the size cap: what happened and Load more. */
 @Composable
 private fun KeepLooking(results: BrowseResults, onContinue: () -> Unit, modifier: Modifier = Modifier) {
-    val limit = results.maxSizeMb?.let { SizeFilter.label(it) } ?: ""
+    val limit = results.maxSizeMb?.let { SizeFilter.label(it).replace(' ', '\u00A0') } ?: "" // "5 MB" never breaks
     Row(
         modifier.fillMaxWidth().padding(vertical = WeSpacing.gutter),
         verticalAlignment = Alignment.CenterVertically,
@@ -378,7 +378,7 @@ private fun KeepLooking(results: BrowseResults, onContinue: () -> Unit, modifier
 /** No item under the size limit yet, after a full round of Steam pages: say so and offer the ways on. */
 @Composable
 private fun NothingSmallYet(results: BrowseResults, actions: BrowseActions) {
-    val limit = results.maxSizeMb?.let { SizeFilter.label(it) } ?: ""
+    val limit = results.maxSizeMb?.let { SizeFilter.label(it).replace(' ', '\u00A0') } ?: "" // "5 MB" never breaks
     StateBox(
         "Nothing up to $limit yet",
         "The first ${"%,d".format(java.util.Locale.ROOT, results.hidden)} results are all larger. Load more, or change the size limit.",
@@ -512,7 +512,7 @@ private fun EmptyResults(filter: FilterState, results: BrowseResults, actions: B
     val limit = filter.maxSizeMb
     val allLarger = limit != null && results.hidden > 0
     StateBox(
-        if (allLarger) "No results up to ${SizeFilter.label(limit!!)}" else "No results",
+        if (allLarger) "No results up to ${SizeFilter.label(limit!!).replace(' ', '\u00A0')}" else "No results",
         if (allLarger) {
             val n = results.hidden
             if (n == 1) "The one item that matches the other filters is larger."

@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
@@ -31,6 +32,7 @@ import io.github.berusella.wesearch.ui.Tab
 import io.github.berusella.wesearch.ui.browse.BrowseActions
 import io.github.berusella.wesearch.ui.browse.BrowseScreen
 import io.github.berusella.wesearch.ui.browse.LAYOUT_BUTTON_TAG
+import io.github.berusella.wesearch.ui.browse.SIZE_CHIP_TAG
 import io.github.berusella.wesearch.ui.filters.FilterSheetActions
 import io.github.berusella.wesearch.ui.filters.FilterSheetHost
 import io.github.berusella.wesearch.ui.filters.FilterSheetUiState
@@ -59,7 +61,7 @@ class ScreenScreenshotTest {
     )
     private val up = LinkState.Up(user = false, licenses = 0)
 
-    private fun capture(name: String, fontScale: Float = 1f, content: @Composable () -> Unit) {
+    private fun capture(name: String, fontScale: Float = 1f, before: (() -> Unit)? = null, content: @Composable () -> Unit) {
         compose.setContent {
             val base = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale)) {
@@ -71,6 +73,10 @@ class ScreenScreenshotTest {
             }
         }
         compose.waitForIdle()
+        if (before != null) {
+            before()
+            compose.waitForIdle()
+        }
         compose.onNodeWithTag(SHOT).captureRoboImage("build/outputs/roborazzi/$name.png")
     }
 
@@ -180,6 +186,14 @@ class ScreenScreenshotTest {
     fun browseSizeChipAndHidden360LargeText() = capture("20_browse_size_chip_hidden_360_font130", fontScale = 1.3f) {
         Browse(sizedResults.copy(hidden = 1_284), filter = sized)
     }
+
+    /** The chip strip scrolled to the size chip ("≤ 25 MB", no + sign, ×). */
+    @Test
+    @Config(qualifiers = W360)
+    fun browseSizeChipScrolled360() = capture(
+        "24_browse_size_chip_scrolled_360",
+        before = { compose.onNodeWithTag(SIZE_CHIP_TAG).performScrollTo() },
+    ) { Browse(sizedResults, filter = sized) }
 
     @Test
     @Config(qualifiers = W360)

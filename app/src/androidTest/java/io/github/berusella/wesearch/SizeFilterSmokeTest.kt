@@ -3,6 +3,7 @@ package io.github.berusella.wesearch
 import android.util.Log
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -104,11 +105,20 @@ class SizeFilterSmokeTest {
         // What the tiles print: every size token on screen is at most 10 MB (decimal, as RecordLine
         // writes it). The record line speaks its tokens joined by ", " (spokenRecordLine).
         val tiles = compose.onAllNodesWithTag(BROWSE_TILE_TAG).fetchSemanticsNodes()
-        val printed = tiles.mapNotNull { node ->
-            val texts = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
-                listOfNotNull(node.config.getOrNull(SemanticsProperties.ContentDescription)).flatten()
-            texts.flatMap { it.split(", ") }.firstNotNullOfOrNull { sizeText.matchEntire(it.trim()) }
+        // Each tile's record line is one node (clearAndSetSemantics) in the unmerged tree; its
+        // description holds the size token ("Scene, 1920×1080, 9.8 MB, ...").
+        val recordLines = compose.onAllNodes(
+            SemanticsMatcher("record line with a size") { n ->
+                n.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                    .any { d -> d.split(", ").any { sizeText.matches(it.trim()) } }
+            },
+            useUnmergedTree = true,
+        ).fetchSemanticsNodes()
+        val printed = recordLines.mapNotNull { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                .flatMap { it.split(", ") }.firstNotNullOfOrNull { sizeText.matchEntire(it.trim()) }
         }
+        if (printed.isEmpty()) throw AssertionError("no tile on screen prints a size; tiles: ${tiles.size}")
         for (m in printed) {
             val n = m.groupValues[1].toDouble()
             val bytes = n * when (m.groupValues[2]) {
