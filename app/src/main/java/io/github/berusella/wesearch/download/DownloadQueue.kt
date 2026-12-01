@@ -480,7 +480,8 @@ class DownloadQueue(
         env.storageProblem(base)?.let { return Outcome(JobState.FAILED, "storage", it) }
         val dir = Library.resolveItemDir(base, id.toString())
             ?: return Outcome(JobState.FAILED, "unsafe_path", "The item folder is not a plain folder inside the download folder.")
-        checkSpace(base, dir, job.fileSize)?.let { return it }
+        // Only the margin here: the size that counts is Steam's, known after the item details (B-L7).
+        checkSpace(base, dir, null)?.let { return it }
         if (cancelled(id, run)) return stoppedOutcome(run) ?: Outcome(JobState.CANCELLED, "cancelled", Reasons.CANCELLED)
 
         var tries = 0
@@ -543,6 +544,8 @@ class DownloadQueue(
             if (info != null) update { DownloadJobs.details(it, id, info.title, info.fileSize) }
             val size = _state.value.job(id)?.fileSize
             if (cancelled(id, run)) return@withSession stoppedOutcome(run) ?: Outcome(JobState.CANCELLED, "cancelled", Reasons.CANCELLED)
+            // Steam's size (or the snapshot's when Steam gave none) against the free space (B-L7).
+            checkSpace(dir.parentFile ?: dir, dir, size)?.let { return@withSession it }
 
             // "incomplete" until a verified success replaces it.
             try {
