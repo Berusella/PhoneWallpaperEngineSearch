@@ -5,8 +5,6 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Environment
-import android.os.PowerManager
-import androidx.core.content.ContextCompat
 import `in`.dragonbra.javasteam.steam.steamclient.configuration.SteamConfiguration
 import io.github.berusella.wesearch.data.BrowseStores
 import io.github.berusella.wesearch.data.FavoritesStore
@@ -20,33 +18,35 @@ import io.github.berusella.wesearch.logic.Reach
 import io.github.berusella.wesearch.convert.AndroidImageDecoder
 import io.github.berusella.wesearch.convert.ConvertEnv
 import io.github.berusella.wesearch.convert.ConvertFile
+import io.github.berusella.wesearch.convert.ConversionsState
 import io.github.berusella.wesearch.convert.ConvertRequest
 import io.github.berusella.wesearch.convert.SceneConversions
 import io.github.berusella.wesearch.download.DownloadQueue
 import io.github.berusella.wesearch.download.ItemFolder
-import io.github.berusella.wesearch.logic.Job as QueueJob
-import io.github.berusella.wesearch.logic.JobState
 import io.github.berusella.wesearch.download.LibraryScanner
 import io.github.berusella.wesearch.download.QueueButtons
+import io.github.berusella.wesearch.download.QueueSummary
 import io.github.berusella.wesearch.download.StorageAccess
 import io.github.berusella.wesearch.download.SteamDownloadEnv
 import io.github.berusella.wesearch.download.WorkshopPaths
 import io.github.berusella.wesearch.logic.QueueFile
 import io.github.berusella.wesearch.log.AppLog
-import io.github.berusella.wesearch.service.SteamService
+import io.github.berusella.wesearch.service.AndroidKeepAlive
 import io.github.berusella.wesearch.steam.CachedResults
 import io.github.berusella.wesearch.steam.CatalogRepository
 import io.github.berusella.wesearch.steam.ConnState
-import io.github.berusella.wesearch.steam.ForegroundStatus
 import io.github.berusella.wesearch.steam.KeystoreLoginStore
 import io.github.berusella.wesearch.steam.LinkState
+import io.github.berusella.wesearch.steam.SessionState
 import io.github.berusella.wesearch.steam.SteamConnection
 import io.github.berusella.wesearch.steam.SteamSessionHandle
 import io.github.berusella.wesearch.steam.TokenStore
-import io.github.berusella.wesearch.steam.bridgeNullGaps
+import io.github.berusella.wesearch.work.BackgroundWork
+import io.github.berusella.wesearch.work.Workers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -73,6 +73,9 @@ class AppGraph(private val context: Context) {
     /** Shared by every SteamSession, so the CM server list (and bad-server marks) carry over. */
     private val steamConfig: SteamConfiguration by lazy { SteamConfiguration.createDefault() }
 
+    /** The Android side of keeping the process alive (foreground service, wake locks); [work] drives it. */
+    val keepAlive = AndroidKeepAlive(context)
+
     val connection = SteamConnection(
         scope = scope,
         factory = { SteamSessionHandle({ line -> AppLog.i("steam: $line") }, steamConfig) },
@@ -81,8 +84,7 @@ class AppGraph(private val context: Context) {
         logError = AppLog::e,
         addSecret = { v, label -> AppLog.redactor.addSecret(v, label) },
         clearSecrets = { AppLog.redactor.clear() },
-        onInteractiveWork = ::startService,
-        wakeLock = ::wakeLock,
+        onSignInBegun = { work.signInBegun() },
     )
 
     val catalog = CatalogRepository(
@@ -131,11 +133,6 @@ class AppGraph(private val context: Context) {
     val net: StateFlow<NetState> = _net.asStateFlow()
     @Volatile private var lostJob: Job? = null
 
-    @Volatile private var wake: (() -> Unit)? = null
-
-    /** Guards [wake] and [convertWake] only; nothing is called while it is held except PowerManager. */
-    private val wakeGuard = Any()
-
     /** jobs.json and the dispatcher; one download at a time (see DownloadQueue). */
     val queue: DownloadQueue = DownloadQueue(
         scope = scope,
@@ -143,8 +140,11 @@ class AppGraph(private val context: Context) {
         env = SteamDownloadEnv(context, connection) { storageGranted.value },
         root = { downloadRoot.value },
         log = AppLog::i,
-        onFinished = ::afterDownload,
-        onRunningChanged = ::holdWakeLock,
+        onFinished = { job ->
+            library.rescanSoon()
+            work.downloadFinished(job)
+        },
+        onRunningChanged = { running -> work.downloadsRunning(running) },
     )
 
     /** The Downloaded list and the Downloaded marks. */
@@ -165,8 +165,6 @@ class AppGraph(private val context: Context) {
         }
     }
 
-    @Volatile private var convertWake: (() -> Unit)? = null
-
     /** Scene -> .mpkg conversions, one at a time (converted.json keeps the finished ones' quality and notes). */
     val conversions: SceneConversions = SceneConversions(
         scope = scope,
@@ -183,12 +181,7 @@ class AppGraph(private val context: Context) {
         },
         log = AppLog::i,
         onChanged = { library.rescanSoon() },
-        onRunningChanged = { on ->
-            synchronized(wakeGuard) {
-                convertWake?.invoke()
-                convertWake = if (on) wakeLock("WeSearch:convert", 60 * 60 * 1000L) else null
-            }
-        },
+        onRunningChanged = { on -> work.conversionRunning(on) },
     )
 
     /** The detail screen's Download box, backed by the queue. */
@@ -204,15 +197,29 @@ class AppGraph(private val context: Context) {
         }.stateIn(scope, SharingStarted.Eagerly, null)
 
     /**
-     * Non-null while something must survive in the background; drives the notification. A null
-     * shorter than [FOREGROUND_GAP_MS] is bridged: between the last download and its automatic
-     * conversion, or a sign-in and the queue resuming, the service must not stop, because Android
-     * 12+ refuses to start it again from the background (review 1, B-M2 / A-5).
+     * Sign-in, downloads and conversions as one: the notification, the foreground service, wake
+     * locks, the notification's Cancel, Android's time limit and the download-to-conversion hand-off.
      */
-    val foreground: StateFlow<ForegroundStatus?> =
-        combine(connection.account, queue.summary, conversions.state) { s, q, c -> ForegroundStatus.from(s, q) ?: ForegroundStatus.converting(c) }
-            .bridgeNullGaps(FOREGROUND_GAP_MS)
-            .stateIn(scope, SharingStarted.Eagerly, null)
+    val work: BackgroundWork = BackgroundWork(
+        scope = scope,
+        keepAlive = keepAlive,
+        workers = object : Workers {
+            override val signIn: Flow<SessionState> get() = connection.account
+            override val downloads: Flow<QueueSummary> get() = queue.summary
+            override val conversions: Flow<ConversionsState> get() = this@AppGraph.conversions.state
+            override fun cancelSignIn() = connection.cancelSignIn()
+            override fun cancelDownloads() = queue.cancelAll()
+            override fun suspendDownloads() = queue.suspendAll()
+            override fun cancelConversions() = this@AppGraph.conversions.cancelAll()
+            override fun convert(req: ConvertRequest) {
+                this@AppGraph.conversions.start(req)
+            }
+        },
+        settings = { settings.state.value },
+        downloadRoot = { downloadRoot.value },
+        log = AppLog::i,
+        logError = AppLog::e,
+    )
 
     private var started = false
 
@@ -223,10 +230,6 @@ class AppGraph(private val context: Context) {
             queue.load()
             conversions.load()
             library.rescanSoon()
-        }
-        // The queue needs the foreground service while it has work (started from the app; never on boot).
-        scope.launch {
-            foreground.map { it != null }.distinctUntilChanged().collect { on -> if (on) startService() }
         }
         // A sign-in that worked resumes a queue paused for it.
         scope.launch {
@@ -272,52 +275,8 @@ class AppGraph(private val context: Context) {
         connection.signOut()
     }
 
-    /** The notification's Cancel: stops only what the notification showed (review 1, A-1). */
-    fun cancelFromNotification(kind: ForegroundStatus.Kind) {
-        when (kind) {
-            ForegroundStatus.Kind.DOWNLOADS -> queue.cancelAll()
-            ForegroundStatus.Kind.SIGN_IN -> connection.cancelSignIn()
-            ForegroundStatus.Kind.CONVERSION -> conversions.cancelAll()
-        }
-    }
-
-    /** The activity started: (re)starts the foreground service while work exists, e.g. after Android refused a start from the background (A-5). */
-    fun ensureService() {
-        if (foreground.value != null) startService()
-    }
-
-    /**
-     * A download ended: the library rescans, and a Scene that finished is converted for the phone
-     * when Settings has "Convert scenes after download" on (the default).
-     */
-    private fun afterDownload(j: QueueJob) {
-        library.rescanSoon()
-        val s = settings.state.value
-        if (j.state != JobState.DONE || !s.convertAfterDownload) return
-        try {
-            val item = ItemFolder.open(downloadRoot.value, j.id)?.read(j) ?: return
-            if (!item.sceneProject) return
-            conversions.start(ConvertRequest(j.id, j.title.ifBlank { item.title }, s.quality, auto = true))
-        } catch (e: Exception) {
-            AppLog.e("Could not start the conversion after download", e)
-        }
-    }
-
     /** The activity started: queued jobs may run from now on. */
     fun appOpened() = queue.setAppOpened()
-
-    /**
-     * Partial wake lock only while a job runs, taken again for each job (the longest job's timeout
-     * is 4 h; a little more). The queue calls this while holding its own lock, so it takes only
-     * [wakeGuard], never this object's monitor, which [setNetwork] holds while it calls into the
-     * queue (review 1, B-L1: that order was a deadlock).
-     */
-    private fun holdWakeLock(running: Boolean) {
-        synchronized(wakeGuard) {
-            wake?.invoke()
-            wake = if (running) wakeLock("WeSearch:download", 5 * 60 * 60 * 1000L) else null
-        }
-    }
 
     /**
      * Android's default network: available at once; lost only after [NETWORK_LOST_DELAY_MS]
@@ -413,23 +372,6 @@ class AppGraph(private val context: Context) {
 
     companion object {
         const val NETWORK_LOST_DELAY_MS = 2_000L
-        const val FOREGROUND_GAP_MS = 3_000L
         const val MPKG_FOLDER = "WE-Mpkg"
-    }
-
-    private fun startService() {
-        try {
-            ContextCompat.startForegroundService(context, android.content.Intent(context, SteamService::class.java))
-        } catch (e: Exception) {
-            // The work still runs; it is just less protected from being killed in the background.
-            AppLog.e("Could not start the foreground service", e)
-        }
-    }
-
-    private fun wakeLock(tag: String, timeoutMs: Long): () -> Unit {
-        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, tag)
-        wake.acquire(timeoutMs)
-        return { if (wake.isHeld) wake.release() }
     }
 }

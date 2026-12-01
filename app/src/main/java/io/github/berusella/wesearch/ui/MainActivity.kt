@@ -126,7 +126,7 @@ class MainActivity : ComponentActivity() {
         // Queued downloads (also ones interrupted when Android killed the process) run from here on.
         graph.appOpened()
         // A start Android refused while the app was in the background is tried again now (A-5).
-        graph.ensureService()
+        graph.work.appStarted()
     }
 
     override fun onStop() {

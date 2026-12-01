@@ -111,10 +111,11 @@ class SteamConnection(
     private val connectAttempts: Int = 3,
     private val connectTimeoutSec: Long = 15,
     private val logonTimeoutSec: Long = 30,
-    /** Starts the foreground service (interactive sign-in). */
-    private val onInteractiveWork: () -> Unit = {},
-    /** Acquires a partial wake lock for [timeoutMs]; returns its release. */
-    private val wakeLock: (tag: String, timeoutMs: Long) -> (() -> Unit) = { _, _ -> {} },
+    /**
+     * A password sign-in begins: the app is kept alive for it (background work: the foreground
+     * service and a wake lock). The returned function is called once when the sign-in ends.
+     */
+    private val onSignInBegun: () -> (() -> Unit) = { {} },
     private val selfTests: Boolean = true,
 ) {
     private val mutex = Mutex()
@@ -489,14 +490,12 @@ class SteamConnection(
         _notice.value = null
         addSecret(username, "account")
         step.value = SessionState.Working("Connecting to Steam", interactive = true)
-        onInteractiveWork()
+        val ended = onSignInBegun()
         authJob = scope.launch {
             var h: SessionHandle? = null
             var installed = false
             var saved = false
             var failure: String? = "Sign-in cancelled."
-            // Keeps polling Steam while the screen is off during the wait (the flow gives up after 15 minutes).
-            val releaseWake = wakeLock("WeSearch:signin", 20 * 60 * 1000L)
             try {
                 val session = try {
                     // Inside the try: if creating the session throws (the first call also builds
@@ -580,11 +579,13 @@ class SteamConnection(
             } finally {
                 password.fill('\u0000')
                 authFlow = null
-                releaseWake()
                 if (!installed) _notice.value = failure
                 step.value = null
                 _signingIn.value = false
             }
+        }.also { j ->
+            // Also when the job is cancelled before its body ran (no finally then): nothing stays held.
+            j.invokeOnCompletion { ended() }
         }
     }
 

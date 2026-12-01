@@ -15,98 +15,88 @@ import androidx.core.app.ServiceCompat
 import io.github.berusella.wesearch.R
 import io.github.berusella.wesearch.WeApp
 import io.github.berusella.wesearch.log.AppLog
-import io.github.berusella.wesearch.steam.ForegroundStatus
 import io.github.berusella.wesearch.ui.MainActivity
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
+import io.github.berusella.wesearch.work.ForegroundStatus
 
 /**
- * Keeps the process in the foreground while the download queue has work or a password sign-in
- * waits for the user, so Android doesn't kill it or cut its network while the user is in the
- * Steam app or has the screen off. The work itself runs in the app graph (SteamConnection,
- * DownloadQueue); this service only mirrors [io.github.berusella.wesearch.AppGraph.foreground]
- * into one notification ("Downloading 2 of 5", the title and percentage, Cancel all and Open)
- * and stops itself when that becomes null.
+ * Keeps the process in the foreground while there is background work (downloads, a password
+ * sign-in that waits for the user, conversions), so Android doesn't kill it or cut its network
+ * while the user is in the Steam app or has the screen off. Part of the Android keep-alive
+ * adapter ([AndroidKeepAlive]): when to start, what to show, when to stop and what Cancel or the
+ * time limit stop are decided by [io.github.berusella.wesearch.work.BackgroundWork]; this
+ * service only draws its status into one notification ("Downloading 2 of 5", the title and
+ * percentage, Cancel all and Open) and does what Android requires of a foreground service.
  */
 class SteamService : Service() {
-    private val scope = MainScope()
-    private var watcher: Job? = null
+    private val graph get() = (application as WeApp).graph
 
     /** The newest start request; stopSelf(startId) leaves the service running when a newer one came in. */
     @Volatile private var lastStartId = 0
 
+    /** startForeground succeeded once: from then on status changes update the notification. */
+    private var shown = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        graph.keepAlive.attach(this)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val repo = (application as WeApp).graph
+        val work = graph.work
         lastStartId = startId
         if (intent?.action == ACTION_CANCEL) {
-            // Only what the notification was about when it was tapped: Cancel on "Signing in" must not
-            // also cancel queued downloads or a conversion (review 1, A-1).
-            val kind = intent.getStringExtra(EXTRA_KIND)?.let { k -> ForegroundStatus.Kind.entries.firstOrNull { it.name == k } }
-                ?: repo.foreground.value?.kind
-            AppLog.i("Cancel tapped in the notification (${kind?.name?.lowercase() ?: "nothing to cancel"})")
-            if (kind != null) repo.cancelFromNotification(kind)
+            work.cancel(intent.getStringExtra(EXTRA_KIND)?.let { k -> ForegroundStatus.Kind.entries.firstOrNull { it.name == k } })
         }
-        // startForeground must be called for every startForegroundService, even if the work
-        // already finished; the watcher below then stops the service right away.
-        val status = repo.foreground.value ?: ForegroundStatus("WE Search", "Finishing", null)
+        // startForeground must be called for every startForegroundService, even if the work already finished.
+        val start = work.serviceStarted()
         try {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, build(status), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, build(start.show), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } catch (e: Exception) {
             // e.g. Android 12+ refusing a start from the background; the work goes on without it.
             AppLog.e("Could not enter the foreground", e)
             stopSelf()
             return START_NOT_STICKY
         }
-        if (watcher == null) {
-            watcher = scope.launch {
-                repo.foreground.collect { st ->
-                    if (st == null) {
-                        // A short job (a small conversion) can end and another start in quick succession:
-                        // stopSelf() would also drop a start request still on its way, and Android then
-                        // kills the app because that request never reached startForeground. Stop only
-                        // when no newer request came in.
-                        ServiceCompat.stopForeground(this@SteamService, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                        stopSelf(lastStartId)
-                    } else if (canNotify()) {
-                        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, build(st))
-                    }
-                }
-            }
-        }
-        // The watcher only reacts to changes: if the work ended before this (newer) request arrived, its
-        // stopSelf was refused and nothing would ever stop the "Finishing" notification (review 1, A-6).
-        if (repo.foreground.value == null) {
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            stopSelf(startId)
-        }
+        shown = true
+        if (start.stopNow) leave(startId)
         return START_NOT_STICKY
     }
 
+    /** [AndroidKeepAlive.show], on the main thread. */
+    internal fun show(st: ForegroundStatus) {
+        if (shown && canNotify()) getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, build(st))
+    }
+
     /**
-     * Android 15+ limits dataSync services to 6 hours a day. Running downloads go back to the
-     * front of the queue (saved in jobs.json) and resume when the app is opened again.
+     * [AndroidKeepAlive.stop], on the main thread. A short job (a small conversion) can end and
+     * another start in quick succession: stopSelf() would also drop a start request still on its
+     * way, and Android then kills the app because that request never reached startForeground.
+     * Stop only when no newer request came in.
      */
+    internal fun leaveForeground() = leave(lastStartId)
+
+    private fun leave(startId: Int) {
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
+    /** Android 15+ time limit for dataSync services: the work stops, and the service must stop within seconds. */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        AppLog.i("Foreground service time limit reached; stopping downloads until the app is opened again")
-        val graph = (application as WeApp).graph
-        graph.queue.suspendAll()
-        graph.connection.cancelSignIn()
+        graph.work.timeLimitReached()
         stopSelf()
     }
 
     /** Swiped away from Recents: the process usually keeps running; if Android kills it, jobs.json has every job. */
     override fun onTaskRemoved(rootIntent: Intent?) {
         AppLog.i("App removed from Recents; the download queue is saved and continues while Android lets it")
-        (application as WeApp).graph.queue.saveNow()
+        graph.queue.saveNow()
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
-        scope.cancel()
+        graph.keepAlive.detach(this)
         super.onDestroy()
     }
 

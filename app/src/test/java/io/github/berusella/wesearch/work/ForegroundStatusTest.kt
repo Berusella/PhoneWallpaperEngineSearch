@@ -1,13 +1,11 @@
-package io.github.berusella.wesearch
+package io.github.berusella.wesearch.work
 
 import io.github.berusella.wesearch.download.QueueSummary
 import io.github.berusella.wesearch.logic.Job
 import io.github.berusella.wesearch.logic.JobState
 import io.github.berusella.wesearch.logic.Phase
 import io.github.berusella.wesearch.steam.CodeKind
-import io.github.berusella.wesearch.steam.ForegroundStatus
 import io.github.berusella.wesearch.steam.SessionState
-import io.github.berusella.wesearch.steam.bridgeNullGaps
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import org.junit.Assert.assertEquals

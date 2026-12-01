@@ -33,3 +33,15 @@ Domain terms as the code uses them. Short on purpose; the code comments have the
 **Conversion**: turning a downloaded Scene into an `.mpkg` the phone app can import (`mpkg-core`, `SceneConversions`); records live in `converted.json` in the app's files folder.
 
 **Slot**: a download runner with its own Steam login id. The app uses one slot (one download at a time).
+
+**Background work**: the three kinds of work that must go on with the screen off or the app in the background: an interactive (password) sign-in, downloads, conversions (`BackgroundWork`, which sees them through `Workers`). It owns every keep-alive rule: the foreground status, gap bridging, wake locks, when the service starts and stops, what the notification's Cancel stops, Android's time limit, and the hand-off of a finished Scene download to the converter.
+
+**Foreground status**: what the notification shows, or null when nothing needs to stay alive (`ForegroundStatus`): downloads first, then a sign-in that waits for the user, then conversions. Its kind (downloads, sign-in, conversion) is what the notification's Cancel stops, and nothing else.
+
+**Gap bridging**: a null foreground status shorter than 3 seconds is not passed on, so the service survives the moment between two pieces of work (a download and its automatic conversion, a sign-in and the queue resuming); Android 12+ would refuse to start it again from the background.
+
+**Keep-alive**: the port through which background work reaches Android (`KeepAlive`): start the foreground service, show a status, stop it, hold a partial wake lock. Adapters: `AndroidKeepAlive` with `SteamService` (the `dataSync` foreground service) on the phone, a fake in JVM tests.
+
+**Time limit**: Android 15+ allows a `dataSync` foreground service 6 hours a day and calls `onTimeout` when they are used up; the service must stop within seconds. Running downloads go back to the front of the queue and resume when the app is opened; a sign-in and conversions are cancelled. Never happens on Android 11–14.
+
+**Hand-off**: a download that ended `done` in a folder whose project.json says `scene` is queued for conversion (automatic, at the quality chosen in Settings) when "Convert scenes after download" is on.
