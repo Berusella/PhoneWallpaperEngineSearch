@@ -179,7 +179,10 @@ object IntLiteralRule : ShaderRule {
     private fun buildTables(source: String): Tables {
         val types = HashMap<String, String>()
         val funcs = HashMap<String, Sig>()
-        for (raw in source.split("\n")) {
+        // Declarations inside block comments don't count (a commented-out `float k;` made a later `int k` float).
+        val mask = GlslText.commentMask(source)
+        val code = CharArray(source.length) { if (mask[it] && source[it] != '\n') ' ' else source[it] }
+        for (raw in String(code).split("\n")) {
             var line = stripComment(raw)
             var e = line.length
             while (e > 0 && line[e - 1] == '\r') e--
@@ -292,6 +295,8 @@ object IntLiteralRule : ShaderRule {
         val leftOp = endsWithArithOp(b)
         val rightOp = startsWithArithOp(a)
         if (!leftOp && !rightOp) return null
+        // The initialiser of an int declaration is an int expression (outside any call or constructor).
+        if (enc.openAt < 0 && inIntDeclaration(beforeRaw)) return null
         if (leftOp) {
             val left = lastOperand(trimTrailingArithOp(b))
             if (left.isNotEmpty() && mentionsFloat(left, tables)) return "arith-mixed"
@@ -317,13 +322,38 @@ object IntLiteralRule : ShaderRule {
             while (j < e.length && isWordChar(e[j])) j++
             val name = e.substring(i, j)
             i = j
+            // A name the shader declares is judged by its declared type only: `int steps` is not
+            // float because it starts with "step".
             val ty = tables.types[name]
-            if (ty != null && isFloatType(ty)) return true
+            if (ty != null) {
+                if (isFloatType(ty)) return true
+                continue
+            }
             val sig = tables.funcs[name]
-            if (sig != null && isFloatType(sig.returnType)) return true
-            for (p in FLOAT_CALL_PREFIXES) if (name.startsWith(p)) return true
+            if (sig != null) {
+                if (isFloatType(sig.returnType)) return true
+                continue
+            }
+            // Otherwise only a built-in's exact name counts (`maxIter` from a #define is not `max`).
+            if (name in FLOAT_BUILTINS) return true
         }
         return false
+    }
+
+    /** The float-returning built-ins and constructors (the reference's prefixes as exact names, with their numbered forms). */
+    private val FLOAT_BUILTINS: Set<String> = FLOAT_CALL_PREFIXES.filter { it != "vec" && it != "mat" && it != "CAST" }.toSet() +
+        setOf(
+            "vec2", "vec3", "vec4", "mat2", "mat3", "mat4", "CAST1", "CAST2", "CAST3", "CAST4",
+            "texSample2DLod", "texture2DLod", "texture2DProj", "textureLod", "textureCubeLod", "textureProj", "textureGrad",
+        )
+
+    /** `int n = ...` (also ivec/uvec/bool, const or precision-qualified) at the start of the current statement. */
+    private val INT_DECL_STATEMENT = Regex("^\\s*(?:(?:const|highp|mediump|lowp)\\s+)*(?:int|uint|bool|[iub]vec[234])\\s+[A-Za-z_]\\w*\\s*(?:\\[[^\\]]*\\]\\s*)?=")
+
+    private fun inIntDeclaration(beforeRaw: String): Boolean {
+        var s = beforeRaw.length - 1
+        while (s >= 0 && beforeRaw[s] != ';' && beforeRaw[s] != '{' && beforeRaw[s] != '}') s--
+        return INT_DECL_STATEMENT.containsMatchIn(beforeRaw.substring(s + 1))
     }
 
     private fun findEnclosing(s: String): Enclosing {
