@@ -76,6 +76,9 @@ class Live internal constructor(
     }
 
     internal val isRetired: Boolean @Synchronized get() = retired
+
+    /** When it became the live connection (clock ms); a drop soon after counts as a quick drop. */
+    @Volatile internal var installedAt = 0L
 }
 
 /**
@@ -121,6 +124,8 @@ class SteamConnection(
     @Volatile private var epoch = 0
     @Volatile private var uiActive = false
     @Volatile private var reconnectJob: Job? = null
+    /** Drops in a row that came within [QUICK_DROP_MS] of the logon; they reconnect with backoff. */
+    @Volatile private var quickDrops = 0
 
     /** Set by the app: true while a download runs (keeps reconnecting in the background). */
     @Volatile var workActive: () -> Boolean = { false }
@@ -389,6 +394,7 @@ class SteamConnection(
             old = live
             live = l
         }
+        l.installedAt = clock()
         _link.value = LinkState.Up(l.user, l.licenses.size)
         if (l.user) needsLogin.value = null
         old?.takeIf { it !== l }?.retire()
@@ -404,15 +410,28 @@ class SteamConnection(
         }
         l.retire()
         _link.value = LinkState.Down
+        // Steam can accept a logon and drop the session right away (the same account logging
+        // on elsewhere with the same login id from the same address): reconnecting at once
+        // would replace each other every second or two, so quick drops in a row back off.
+        val quick = clock() - l.installedAt < QUICK_DROP_MS
+        quickDrops = if (quick) quickDrops + 1 else 0
         if (!byUs) log("The Steam connection was lost" + if (wanted()) "; reconnecting" else "; reconnecting before the next request")
-        if (wanted()) kick()
+        if (wanted()) {
+            if (quickDrops > 0) {
+                val i = minOf(quickDrops - 1, backoffMs.lastIndex)
+                log("The connection dropped ${(clock() - l.installedAt) / 1000} s after logging on ($quickDrops in a row); waiting ${backoffMs[i] / 1000} s")
+                kick(delayFirst = true, startIndex = i)
+            } else {
+                kick()
+            }
+        }
     }
 
-    /** (Re)starts the reconnect loop: now, or after the first backoff step. */
-    private fun kick(delayFirst: Boolean = false) {
+    /** (Re)starts the reconnect loop: now, or after backoff step [startIndex]. */
+    private fun kick(delayFirst: Boolean = false, startIndex: Int = 0) {
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
-            var i = if (delayFirst) 0 else -1
+            var i = if (delayFirst) startIndex else -1
             while (isActive) {
                 if (i >= 0) {
                     val d = backoffMs[minOf(i, backoffMs.lastIndex)]
@@ -711,6 +730,9 @@ class SteamConnection(
         /** Distinct from the CLI's id, so both can be signed in at the same time. */
         const val LOGIN_ID = 0x57450002
         const val DEVICE_NAME = "WE Workshop Search (Android)"
+
+        /** A drop within this time after the logon counts as a quick drop (backoff). */
+        const val QUICK_DROP_MS = 30_000L
 
         /** A failure in a few plain words for the UI. */
         fun describe(e: Throwable): String {

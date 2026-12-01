@@ -263,11 +263,42 @@ class SteamConnectionTest {
         val c = connection(steam)
         c.setUiActive(true)
         advanceUntilIdle()
+        advanceTimeBy(SteamConnection.QUICK_DROP_MS + 1_000)
         steam.handles[0].drop()
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(2, steam.handles.size)
         assertEquals(ConnState.Anonymous, c.state.value)
         assertTrue(log.any { it.startsWith("The Steam connection was lost") })
+    }
+
+    @Test
+    fun quickDropsAfterALogonReconnectWithBackoff() = runTest {
+        val steam = FakeSteam()
+        val c = connection(steam)
+        c.setUiActive(true)
+        runCurrent()
+        assertEquals(1, steam.handles.size)
+        // Dropped right after the logon: wait 1 s, then 3 s, instead of reconnecting at once.
+        steam.handles[0].drop()
+        runCurrent()
+        assertEquals(1, steam.handles.size)
+        advanceTimeBy(1_001)
+        runCurrent()
+        assertEquals(2, steam.handles.size)
+        steam.handles[1].drop()
+        runCurrent()
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(2, steam.handles.size)
+        advanceTimeBy(1_001)
+        runCurrent()
+        assertEquals(3, steam.handles.size)
+        // A session that lived a while drops: at once again, and the count starts over.
+        advanceTimeBy(SteamConnection.QUICK_DROP_MS + 1_000)
+        steam.handles[2].drop()
+        runCurrent()
+        assertEquals(4, steam.handles.size)
+        assertEquals(ConnState.Anonymous, c.state.value)
     }
 
     @Test
