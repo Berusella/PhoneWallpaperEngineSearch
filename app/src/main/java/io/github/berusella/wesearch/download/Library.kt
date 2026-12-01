@@ -225,8 +225,13 @@ object Library {
         val items = names
             .filter { ID_RE.matches(it) && Files.isDirectory(File(base, it).toPath(), LinkOption.NOFOLLOW_LINKS) }
             .mapNotNull { n ->
-                val id = n.toLongOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+                // Only the canonical spelling of an id ("0123" is not item 123): two folders for one id
+                // would be two rows with one key, and Delete would act on the other folder (B-L4, D-L2).
+                val id = n.toLongOrNull()?.takeIf { it > 0 && it.toString() == n } ?: return@mapNotNull null
                 val dir = resolveItemDir(base, n) ?: return@mapNotNull null
+                // A folder that only happens to have a number for a name (Pictures/2023 when the download
+                // folder is Pictures) is not listed, so it is never offered for Delete (B-L5).
+                if (byId[id] == null && !looksLikeItem(dir)) return@mapNotNull null
                 try {
                     entry(id, dir, byId[id]).copy(converted = converted[id])
                 } catch (_: Exception) {
@@ -236,6 +241,10 @@ object Library {
             .sortedWith(compareByDescending<LibraryEntry> { it.completedAt ?: 0L }.thenByDescending { it.id })
         return LibraryState(loaded = true, items = items)
     }
+
+    /** True when [dir] carries a sign of a Workshop download: our or the web app's marker, DepotDownloader's bookkeeping, or project.json. */
+    fun looksLikeItem(dir: File): Boolean =
+        listOf(Markers.NAME, BOOKKEEPING, BOOKKEEPING_OLD, PROJECT).any { Files.exists(File(dir, it).toPath(), LinkOption.NOFOLLOW_LINKS) }
 
     /** The entry for [id], or null when there is no folder. */
     fun entryFor(root: File, id: Long, job: Job?): LibraryEntry? {
@@ -277,8 +286,13 @@ object Library {
      * an unsafe id or path, a symlink, something that isn't a folder, or while a job for it is
      * queued or running ([jobState]). Never follows a symlink inside the folder.
      */
-    fun delete(root: File, id: String, jobState: JobState?): DeleteResult {
+    fun delete(root: File, id: String, jobState: JobState?, expectedPath: String? = null): DeleteResult {
         val dir = resolveItemDir(root, id) ?: return DeleteResult.Refused("not a Workshop item folder")
+        // The folder the user confirmed must be the one this would remove (the download folder may have
+        // changed since the list was read, B-L4).
+        if (expectedPath != null && !samePath(File(expectedPath), dir)) {
+            return DeleteResult.Refused("the download folder changed; open the list again")
+        }
         if (jobState?.active == true) return DeleteResult.Refused("the download is queued or running; cancel it first")
         val p = dir.toPath()
         if (!Files.exists(p, LinkOption.NOFOLLOW_LINKS)) return DeleteResult.Missing
@@ -289,6 +303,12 @@ object Library {
         } catch (e: IOException) {
             DeleteResult.Failed("Could not delete the folder (${e.javaClass.simpleName}).")
         }
+    }
+
+    private fun samePath(a: File, b: File): Boolean = try {
+        a.canonicalFile == b.canonicalFile
+    } catch (_: IOException) {
+        false
     }
 
     /** Deletes [top] and everything under it; symlinks are removed, never followed. */
