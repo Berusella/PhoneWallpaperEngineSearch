@@ -115,4 +115,29 @@ class FavoritesStoreTest {
         b.load()
         assertEquals("bare array", b.list.value.single().title)
     }
+
+    /** Review 1, B-M1 / D-L1: a file saved by an older version with "07" next to "7" is cleaned on load and written back. */
+    @Test
+    fun paddedAndRepeatedIdsAreCleanedAndSavedOnLoad() {
+        val f = File(tmp.root, "favorites.json")
+        f.writeText("""{"app":"we-browser","version":1,"favorites":[{"id":"7","title":"a"},{"id":"07","title":"b"},{"id":"0","title":"zero"},{"id":"008","title":"c"}]}""")
+        val s = store(f)
+        s.load()
+        assertEquals(listOf("7", "8"), s.list.value.map { it.id })
+        assertEquals(listOf(7L, 8L), s.list.value.map { it.itemId })
+        assertTrue(s.isFavorite(8))
+        val again = store(f)
+        again.load()
+        assertEquals(listOf("7", "8"), again.list.value.map { it.id })
+        assertFalse(f.readText().contains("\"07\""))
+    }
+
+    @Test
+    fun aCleanFileIsNotRewrittenOnLoad() {
+        val f = File(tmp.root, "favorites.json")
+        f.writeText("""{"app":"we-browser","version":1,"favorites":[{"id":"7","title":"a"}]}""")
+        val before = f.readText()
+        store(f).load()
+        assertEquals(before, f.readText())
+    }
 }

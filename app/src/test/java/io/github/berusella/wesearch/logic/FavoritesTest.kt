@@ -175,4 +175,19 @@ class FavoritesTest {
         assertEquals(listOf("Scene", "Anime", "1920 x 1080"), i.tags)
         assertEquals(120L, i.votesUp)
     }
+
+    /** Review 1, B-M1 / D-L1: one item id has one spelling, so the Favorites grid's keys stay unique. */
+    @Test
+    fun idsAreCanonicalAndZeroIsRefused() {
+        val raw = Json.parseToJsonElement("""[{"id":"7","added_at":1},{"id":"07","added_at":1},{"id":7},{"id":"007"},{"id":"0"},{"id":0},{"id":"00"}]""")
+        val list = Favorites.sanitize(raw)
+        assertEquals(listOf("7"), list.map { it.id })
+        assertEquals("123", Favorites.fromJson(Json.parseToJsonElement("""{"id":"0123"}"""))!!.id)
+        assertNull(Favorites.fromJson(Json.parseToJsonElement("""{"id":"0"}""")))
+        val merged = Favorites.merge(list, Json.parseToJsonElement("""[{"id":"0007"},{"id":"8"}]""")) as Favorites.MergeResult.Ok
+        assertEquals(1, merged.added)
+        assertEquals(1, merged.duplicates)
+        assertEquals(merged.list.size, merged.list.map { it.itemId }.toSet().size)
+        assertTrue(Favorites.has(Favorites.sanitize(Json.parseToJsonElement("""[{"id":"0123"}]""")), 123))
+    }
 }

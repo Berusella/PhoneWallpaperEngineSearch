@@ -65,6 +65,12 @@ class FavoritesStore(
             }
             _list.value = Favorites.sanitize(arr)
             if (_list.value.isNotEmpty()) log("Favorites: ${_list.value.size}")
+            // A file saved by an older version can hold padded or repeated ids ("0123" next to "123"):
+            // sanitize drops and canonicalises them, and the clean list is written back once.
+            if (arr is JsonArray && !sameIds(arr, _list.value)) {
+                log("favorites.json had invalid or repeated ids; saved a cleaned copy")
+                save()
+            }
         }
     }
 
@@ -197,6 +203,15 @@ class FavoritesStore(
 
     companion object {
         private val EXPORT_JSON = Json { prettyPrint = false }
+
+        /** True when [raw]'s entries carry exactly [clean]'s ids as strings, in order (nothing dropped or rewritten). */
+        private fun sameIds(raw: JsonArray, clean: List<FavSnapshot>): Boolean {
+            if (raw.size != clean.size) return false
+            return raw.indices.all { i ->
+                val p = (raw[i] as? JsonObject)?.get("id") as? kotlinx.serialization.json.JsonPrimitive
+                p != null && p.isString && p.content == clean[i].id
+            }
+        }
 
         /** The stream's bytes, or null when it holds more than [max]. */
         fun readCapped(input: InputStream, max: Int): ByteArray? {
