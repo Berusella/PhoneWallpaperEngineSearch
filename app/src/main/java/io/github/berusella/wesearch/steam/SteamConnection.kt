@@ -217,9 +217,9 @@ class SteamConnection(
             return mutex.withLock {
                 usable(requireUser)?.let { if (it.retain()) return@withLock it }
                 if (requireUser && !tokens.exists()) throw NotSignedInException("Not signed in to Steam")
-                val l = establish(requireUser)
-                check(l.retain())
-                l
+                // Retained before it is installed, so a drop or a sign-out right after the
+                // install can't take it away from this caller (it is closed after release).
+                establish(requireUser, retainForCaller = true)
             }
         } catch (e: SteamOfflineException) {
             if (wanted() && reconnectJob?.isActive != true) kick(delayFirst = true)
@@ -227,8 +227,11 @@ class SteamConnection(
         }
     }
 
-    /** Connects and logs on (with the saved login if there is one). Caller holds [mutex]. */
-    private suspend fun establish(requireUser: Boolean): Live {
+    /**
+     * Connects and logs on (with the saved login if there is one). Caller holds [mutex].
+     * With [retainForCaller] the result is already retained once for the caller.
+     */
+    private suspend fun establish(requireUser: Boolean, retainForCaller: Boolean = false): Live {
         var login: SavedLogin? = loadLogin()
         if (requireUser && login == null) throw NotSignedInException(needsLogin.value ?: "Not signed in to Steam")
         var lastProblem = "no answer"
@@ -271,6 +274,7 @@ class SteamConnection(
                 val lic = if (login != null) runInterruptible { h.awaitLicenses(logonTimeoutSec) } else emptyList()
                 if (login != null) log("Licenses: ${lic.size}")
                 val l = Live(h, user = login != null, licenses = lic, epoch = myEpoch, closer = ::closeLater)
+                if (retainForCaller) check(l.retain()) // a new Live is never retired
                 if (!install(l)) {
                     // Signed out while this logon ran: don't resurrect the old account.
                     closeQuietly(h)
@@ -370,9 +374,9 @@ class SteamConnection(
         scope.launch { closeQuietly(h) }
     }
 
-    private fun closeQuietly(h: SessionHandle) {
+    private fun closeQuietly(h: SessionHandle?) {
         try {
-            h.close()
+            h?.close()
         } catch (_: Exception) {
             // best effort
         }
@@ -402,14 +406,19 @@ class SteamConnection(
         step.value = SessionState.Working("Connecting to Steam", interactive = true)
         onInteractiveWork()
         authJob = scope.launch {
-            val h = factory.create()
+            var h: SessionHandle? = null
             var installed = false
             var failure: String? = "Sign-in cancelled."
             // Keeps polling Steam while the screen is off during the wait (the flow gives up after 15 minutes).
             val releaseWake = wakeLock("WeSearch:signin", 20 * 60 * 1000L)
             try {
-                try {
-                    runInterruptible { h.connect(30) }
+                val session = try {
+                    // Inside the try: if creating the session throws (the first call also builds
+                    // the Steam configuration), the finally below still ends the attempt.
+                    val created = factory.create()
+                    h = created
+                    runInterruptible { created.connect(30) }
+                    created
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -418,7 +427,7 @@ class SteamConnection(
                 }
                 step.value = SessionState.Working("Sending username and password", interactive = true)
                 log("Auth: starting a credentials session" + if (preferCode) " (code preferred)" else "")
-                val flow = h.credentialsFlow(username.trim(), password, DEVICE_NAME, preferCode, uiListener)
+                val flow = session.credentialsFlow(username.trim(), password, DEVICE_NAME, preferCode, uiListener)
                 authFlow = flow
                 val result = runInterruptible { flow.run() }
                 authFlow = null
@@ -434,18 +443,18 @@ class SteamConnection(
                 log("Refresh token saved (AES-GCM, key in Android Keystore)")
 
                 step.value = SessionState.Working("Signing in", interactive = true)
-                val r = runInterruptible { h.logOnWithToken(result.accountName, result.refreshToken, logonTimeoutSec) }
+                val r = runInterruptible { session.logOnWithToken(result.accountName, result.refreshToken, logonTimeoutSec) }
                 log("Logon result: ${r.describe}")
                 if (!r.ok) {
-                    closeQuietly(h)
+                    closeQuietly(session)
                     failure = "The login was saved, but logging on failed (${r.describe}). Tap Retry."
                     _lastError.value = "Logging on with the new login failed (${r.describe})."
                     return@launch
                 }
-                val lic = runInterruptible { h.awaitLicenses(logonTimeoutSec) }
+                val lic = runInterruptible { session.awaitLicenses(logonTimeoutSec) }
                 log("Licenses: ${lic.size}")
                 mutex.withLock {
-                    installed = install(Live(h, user = true, licenses = lic, epoch = epoch, closer = ::closeLater))
+                    installed = install(Live(session, user = true, licenses = lic, epoch = epoch, closer = ::closeLater))
                 }
                 if (!installed) closeQuietly(h) else failure = null
             } catch (e: CancellationException) {

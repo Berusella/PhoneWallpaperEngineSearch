@@ -105,7 +105,16 @@ class FakeSteam {
         override fun reconnect() {}
     }
 
-    fun factory() = SessionFactory { FakeHandle(handles.size + 1, this).also { handles += it } }
+    /** Thrown by the next create() calls, then cleared (e.g. building the Steam configuration failed). */
+    var createFailures = 0
+
+    fun factory() = SessionFactory {
+        if (createFailures > 0) {
+            createFailures--
+            throw IllegalStateException("could not build the configuration")
+        }
+        FakeHandle(handles.size + 1, this).also { handles += it }
+    }
 }
 
 class MemoryLogins(var login: SavedLogin? = null) : LoginStore {
@@ -425,6 +434,23 @@ class SteamConnectionTest {
         c.signOut()
         advanceUntilIdle()
         assertTrue(secrets.isEmpty())
+    }
+
+    @Test
+    fun aSessionThatCanNotBeCreatedEndsTheSignInCleanly() = runTest {
+        val steam = FakeSteam()
+        steam.createFailures = 1
+        val c = connection(steam)
+        val pw = "pw".toCharArray()
+        c.signIn("acc", pw, preferCode = false)
+        advanceUntilIdle()
+        assertFalse(c.signingIn.value)
+        assertTrue(pw.all { it == '\u0000' })
+        assertEquals(SessionState.SignedOut("Could not connect to Steam. Check the internet connection and try again."), c.account.value)
+        // The next attempt works.
+        c.signIn("acc", "pw".toCharArray(), preferCode = false)
+        advanceUntilIdle()
+        assertEquals(ConnState.SignedIn(0), c.state.value)
     }
 
     @Test
