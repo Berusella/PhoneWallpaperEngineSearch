@@ -55,6 +55,12 @@ object PkgFormat {
         for (e in list) {
             if (ds + e.offset + e.size > f.length()) throw PkgFormatException("entry out of bounds: ${e.name}")
         }
+        // Entries that share bytes would be copied once each: a small file could make a huge package.
+        var end = 0L
+        for (e in list.filter { it.size > 0 }.sortedBy { it.offset }) {
+            if (e.offset < end) throw PkgFormatException("entries overlap: ${e.name}")
+            end = e.offset + e.size
+        }
         return Pkg(ver, list, ds)
     }
 

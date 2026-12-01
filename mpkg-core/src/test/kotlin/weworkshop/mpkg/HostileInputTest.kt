@@ -114,6 +114,31 @@ class HostileInputTest {
         assertEquals(TexKind.VIDEO, plan.textures.single().kind)
     }
 
+    // C-L2
+    @Test
+    fun overlappingEntriesAreRefused() {
+        val blob = ByteArray(1000) { 7 }
+        val o = ByteArrayOutputStream()
+        val vb = "PKGV0023".toByteArray()
+        o.write(Le.bytes(vb.size)); o.write(vb)
+        o.write(Le.bytes(3))
+        for (name in listOf("a.json", "b.json", "c.json")) {
+            o.write(Le.bytes(name.length)); o.write(name.toByteArray())
+            o.write(Le.bytes(0)); o.write(Le.bytes(blob.size))
+        }
+        o.write(blob)
+        val f = File(tmp.root, "overlap.pkg").apply { writeBytes(o.toByteArray()) }
+        try {
+            PkgFormat.read(f)
+            fail("read")
+        } catch (e: PkgFormatException) {
+            assertTrue(e.message, e.message!!.contains("overlap"))
+        }
+        // Empty entries may share an offset; back-to-back entries are fine.
+        val ok = Fixtures.pkg("PKGV0023", listOf("x" to ByteArray(0), "y" to ByteArray(0), "z" to ByteArray(5), "w" to ByteArray(3)))
+        assertEquals(4, PkgFormat.read(File(tmp.root, "ok.pkg").apply { writeBytes(ok) }).entries.size)
+    }
+
     @Test
     fun outOfMemoryWhileReadingATextureBecomesAPlainError() {
         val dir = Fixtures.sceneDir(tmp.newFolder("src"))

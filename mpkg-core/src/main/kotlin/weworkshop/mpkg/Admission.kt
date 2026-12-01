@@ -54,7 +54,7 @@ object Admission {
             spool += t.images * (4L * outS.width * outS.height + 64)
             replacedEntries += t.entryBytes
         }
-        val pkg = plan.pkgBytes - replacedEntries + spool + extraBytes
+        val pkg = (plan.pkgBytes - replacedEntries).coerceAtLeast(0) + spool + extraBytes
         val outSize = heapFor?.size?.let { Pixels.reduce(it, if (heapFor.reducible) divisor else 1) }
         return Need(heap + HEAP_MARGIN, heapFor, outSize, spool + pkg + DISK_MARGIN)
     }
