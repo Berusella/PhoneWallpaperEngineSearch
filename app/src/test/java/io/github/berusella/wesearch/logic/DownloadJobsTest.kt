@@ -284,17 +284,24 @@ class DownloadJobsTest {
         assertEquals(50_000_000L + 12_000_000L, DownloadJobs.spaceNeeded(10_000_000, 0))
         assertEquals(50_000_000L, DownloadJobs.spaceNeeded(null, 0))
         assertEquals(0L, DownloadJobs.spaceNeeded(10_000_000, 100_000_000)) // already on disk
+        // Review 1, B-L7: an invented size near Long.MAX_VALUE must not wrap around to "nothing needed".
+        assertEquals(Long.MAX_VALUE, DownloadJobs.spaceNeeded(9_200_000_000_000_000_000, 0))
+        assertEquals(Long.MAX_VALUE, DownloadJobs.spaceNeeded(Long.MAX_VALUE, 0))
+        assertEquals(50_000_000L, DownloadJobs.spaceNeeded(-5, 0))
     }
 
     @Test
-    fun detailsFillOnlyWhatIsMissing() {
+    fun detailsFillTheTitleOnlyWhenMissingAndSteamsSizeWins() {
         var q = created(DownloadJobs.enqueue(QueueFile(), JobSnapshot(7), 1_000, false))
         q = DownloadJobs.details(q, 7, "From Steam", 123)
         assertEquals("From Steam", q.job(7)!!.title)
         assertEquals(123L, q.job(7)!!.fileSize)
         q = DownloadJobs.details(q, 7, "Other", 456)
         assertEquals("From Steam", q.job(7)!!.title)
-        assertEquals(123L, q.job(7)!!.fileSize)
+        // Review 1, B-L7: Steam's size replaces the snapshot's (a stale tile or an edited favorite).
+        assertEquals(456L, q.job(7)!!.fileSize)
+        q = DownloadJobs.details(q, 7, null, null)
+        assertEquals(456L, q.job(7)!!.fileSize)
     }
 
     @Test

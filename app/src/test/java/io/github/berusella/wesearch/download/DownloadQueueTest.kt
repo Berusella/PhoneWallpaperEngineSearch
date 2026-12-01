@@ -697,4 +697,25 @@ class DownloadQueueTest {
         assertTrue((601L..603L).all { q.state(it) == JobState.DONE })
         assertEquals(listOf(true, true, true, false), running)
     }
+
+    /** Review 1, B-L7: "Add by ID" carries no size; Steam's size is checked against the free space before anything is written. */
+    @Test
+    fun theSpaceCheckUsesSteamsSizeOnceItIsKnown() = runTest {
+        val env = FakeEnv().apply { free = 2_000_000_000 }
+        env.infos[701] = ItemInfo(ItemInfo.Status.OK, "Huge", WorkshopPaths.WALLPAPER_ENGINE_APP_ID, 3_000_000_000)
+        val q = queue(env)
+        q.enqueue(JobSnapshot(701))
+        advanceUntilIdle()
+        val j = q.state.value.job(701)!!
+        assertEquals("no_space", j.errorCode)
+        assertEquals(3_000_000_000L, j.fileSize)
+        assertTrue(env.downloadCalls.isEmpty())
+        assertFalse("nothing written before the check", File(root(), "701/${Markers.NAME}").exists())
+        // An edited favorite with an invented size: Steam's real size wins, and the download runs.
+        env.infos[702] = ItemInfo(ItemInfo.Status.OK, "Small", WorkshopPaths.WALLPAPER_ENGINE_APP_ID, 5_000_000)
+        q.enqueue(JobSnapshot(702, "Small", null, 1_000_000_000_000_000L, "Video"))
+        advanceUntilIdle()
+        assertEquals(JobState.DONE, q.state(702))
+        assertEquals(5_000_000L, q.state.value.job(702)!!.fileSize)
+    }
 }

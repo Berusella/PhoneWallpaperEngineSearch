@@ -151,8 +151,12 @@ object DownloadJobs {
     }
 
     /** Bytes that must be free before downloading [fileSize] into a folder that already holds [existing]. */
-    fun spaceNeeded(fileSize: Long?, existing: Long): Long =
-        maxOf(0L, ((fileSize ?: 0L) * SPACE_FACTOR).toLong() + SPACE_MARGIN - existing)
+    fun spaceNeeded(fileSize: Long?, existing: Long): Long {
+        // In Double, clamped: a size near Long.MAX_VALUE (an edited favorite) must not wrap to 0 (B-L7).
+        val size = (fileSize ?: 0L).coerceAtLeast(0L).toDouble()
+        val need = size * SPACE_FACTOR + SPACE_MARGIN - existing.coerceAtLeast(0L).toDouble()
+        return if (need >= Long.MAX_VALUE.toDouble()) Long.MAX_VALUE else maxOf(0L, need.toLong())
+    }
 
     // ---- transitions ---------------------------------------------------------------------
 
@@ -303,7 +307,8 @@ object DownloadJobs {
             q,
             j.copy(
                 title = j.title.ifBlank { title.orEmpty() },
-                fileSize = j.fileSize?.takeIf { it > 0 } ?: fileSize?.takeIf { it > 0 },
+                // Steam's size wins over the snapshot's, which may be stale or edited (B-L7).
+                fileSize = fileSize?.takeIf { it > 0 } ?: j.fileSize?.takeIf { it > 0 },
             ),
         )
     }
