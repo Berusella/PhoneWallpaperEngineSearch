@@ -9,6 +9,7 @@ import io.github.berusella.wesearch.steam.ForegroundStatus
 import io.github.berusella.wesearch.steam.SessionState
 import io.github.berusella.wesearch.steam.bridgeNullGaps
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
