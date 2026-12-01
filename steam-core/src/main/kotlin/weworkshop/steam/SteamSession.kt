@@ -191,6 +191,8 @@ class SteamSession(
         log("auth: opening a fresh connection (Steam serves connections that are not signed in for about a minute)")
         try {
             reconnect()
+        } catch (e: InterruptedException) {
+            throw e
         } catch (e: Exception) {
             throw ConnectionLostException("reconnecting failed: ${e.message}", e)
         }
@@ -207,15 +209,25 @@ class SteamSession(
             client.disconnect()
             try {
                 disconnected.get(5, TimeUnit.SECONDS)
+            } catch (e: InterruptedException) {
+                throw e // a cancelled sign-in: don't go on to connect
             } catch (_: Exception) {
                 // connect() below drops the old connection anyway
             }
         }
+        // Cancelled or closed meanwhile: connecting now would wait for a callback pump that
+        // close() has stopped, or leave a connection open after close().
+        if (Thread.interrupted()) throw InterruptedException("reconnect cancelled")
+        if (closing) throw IOException("the Steam session was closed")
         connected = CompletableFuture()
         disconnected = CompletableFuture()
         loggedOn = CompletableFuture()
         licenses = CompletableFuture()
         connect(timeoutSec)
+        if (closing) {
+            runCatching { client.disconnect() }
+            throw IOException("the Steam session was closed")
+        }
     }
 
     /**
