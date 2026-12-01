@@ -24,14 +24,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
+import weworkshop.steam.WorkshopDownloader.Result as DownloadResult
 
 /** What Steam says about an item before the download. */
 data class ItemInfo(val status: Status, val title: String?, val appId: Int, val fileSize: Long?, val detail: String? = null) {
     enum class Status { OK, NOT_FOUND, NO_ACCESS, OTHER }
 }
-
-/** What a download run got back from [DlSession.download] (WorkshopDownloader.Result). */
-data class DlResult(val ok: Boolean, val files: Int, val bytes: Long, val reason: String?)
 
 /** One logged-on, signed-in Steam session lent to a job. */
 interface DlSession {
@@ -45,7 +43,7 @@ interface DlSession {
     suspend fun itemInfo(id: Long): ItemInfo?
 
     /** Downloads into [dir]; never throws except for cancellation. Stops soon after [isCancelled] turns true. */
-    suspend fun download(id: Long, dir: File, stallSec: Long, isCancelled: () -> Boolean, onProgress: (Float) -> Unit, log: (String) -> Unit): DlResult
+    suspend fun download(id: Long, dir: File, stallSec: Long, isCancelled: () -> Boolean, onProgress: (Float) -> Unit, log: (String) -> Unit): DownloadResult
 }
 
 /** Everything outside the queue's own logic: Steam, storage, the media scanner. Faked in JVM tests. */
@@ -585,25 +583,27 @@ class DownloadQueue(
                     stoppedOutcome(run) ?: Outcome(JobState.CANCELLED, "cancelled", Reasons.CANCELLED)
                 timedOut -> Outcome(JobState.FAILED, "timeout", Reasons.timeout(limitSec))
                 !s.alive -> throw Dropped()
-                res.ok -> verify(id, dir, res)
-                else -> classify(res.reason ?: "unknown error")
+                else -> when (res) {
+                    is DownloadResult.Done -> verify(id, dir, res)
+                    is DownloadResult.Failure -> classify(res)
+                }
             }
         }.also { o ->
             if (o.state == JobState.NOT_FOUND || o.state == JobState.NO_ACCESS || o.state == JobState.NEEDS_LOGIN) Library.removeIfOnlyMarker(dir)
         }
     }
 
-    private fun classify(reason: String): Outcome = when {
-        reason.startsWith("no progress for") -> Outcome(JobState.FAILED, "stall", Reasons.stall(reason.substringAfter("(", "").trimEnd(')').ifBlank { "Steam stopped sending" }))
-        reason.contains("not available from this account", true) || reason.contains("AccessDenied", true) ->
-            Outcome(JobState.NO_ACCESS, "no_access", Reasons.NO_ACCESS)
-        reason.contains("Unable to locate manifest", true) || reason.contains("FileNotFound", true) ->
-            Outcome(JobState.NOT_FOUND, "not_found", Reasons.NOT_FOUND)
-        else -> Outcome(JobState.FAILED, "download", Reasons.failed(reason))
+    /** The job state for a failure kind; what the kind is, steam-core decided. */
+    private fun classify(f: DownloadResult.Failure): Outcome = when (f) {
+        is DownloadResult.Stalled -> Outcome(JobState.FAILED, "stall", Reasons.stall(f.lastError?.let { "last error: $it" } ?: "Steam stopped sending"))
+        is DownloadResult.NoAccess -> Outcome(JobState.NO_ACCESS, "no_access", Reasons.NO_ACCESS)
+        is DownloadResult.NotFound -> Outcome(JobState.NOT_FOUND, "not_found", Reasons.NOT_FOUND)
+        // Cancelled only when the queue's own cancel check said so, which is handled before this.
+        DownloadResult.Cancelled, is DownloadResult.Failed -> Outcome(JobState.FAILED, "download", Reasons.failed(f.detail))
     }
 
     /** After a successful run: the main file must be there; then the complete marker and a media scan (`_complete`). */
-    private fun verify(id: Long, dir: File, res: DlResult): Outcome {
+    private fun verify(id: Long, dir: File, res: DownloadResult.Done): Outcome {
         setPhase(id, Phase.VERIFYING)
         val info = Library.inspect(dir)
         val main = info.main ?: info.mainGuess

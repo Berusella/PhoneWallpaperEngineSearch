@@ -8,7 +8,10 @@ import weworkshop.steam.CredentialsAuthFlow
 import weworkshop.steam.LogOnOutcome
 import weworkshop.steam.SteamSession
 import weworkshop.steam.WorkshopCatalog
+import weworkshop.steam.WorkshopDownloader
+import weworkshop.steam.WorkshopItemInfo
 import java.io.Closeable
+import java.io.File
 import java.util.concurrent.CompletableFuture
 
 /**
@@ -31,8 +34,21 @@ interface SessionHandle : Closeable {
     /** The password sign-in (Steam Guard) on this connection. */
     fun credentialsFlow(username: String, password: CharArray, deviceName: String, preferCode: Boolean, listener: AuthListener): CredentialsAuthFlow
 
-    /** The JavaSteam session, for the downloader; null in tests. */
-    val steam: SteamSession?
+    /** Workshop item details (PublishedFile.GetDetails); null when Steam returns no entry. Blocking. */
+    fun workshopItemInfo(appId: Int, pubFileId: Long): WorkshopItemInfo?
+
+    /** Downloads one Workshop item on this connection with [WorkshopDownloader]; never throws except for cancellation. Blocking. */
+    fun downloadWorkshopItem(
+        appId: Int,
+        pubFileId: Long,
+        outputDir: File,
+        licenses: List<License>,
+        stallTimeoutSec: Long,
+        isCancelled: () -> Boolean,
+        onProgress: (Float) -> Unit,
+        out: (String) -> Unit,
+        onError: (String, Throwable) -> Unit,
+    ): WorkshopDownloader.Result
 }
 
 fun interface SessionFactory {
@@ -41,7 +57,7 @@ fun interface SessionFactory {
 
 /** [SessionHandle] over a real [SteamSession]. */
 class SteamSessionHandle(log: (String) -> Unit, configuration: SteamConfiguration?) : SessionHandle {
-    override val steam = SteamSession(configuration, log)
+    private val steam = SteamSession(configuration, log)
     override val catalog: WorkshopCatalog by lazy { CmCatalog(steam) }
 
     override fun connect(timeoutSec: Long) = steam.connect(timeoutSec)
@@ -53,6 +69,18 @@ class SteamSessionHandle(log: (String) -> Unit, configuration: SteamConfiguratio
     override fun whenDisconnected(): CompletableFuture<Boolean> = steam.whenDisconnected()
     override fun credentialsFlow(username: String, password: CharArray, deviceName: String, preferCode: Boolean, listener: AuthListener) =
         steam.credentialsFlow(username, password, deviceName, preferCode, listener)
+    override fun workshopItemInfo(appId: Int, pubFileId: Long) = steam.getWorkshopItemInfo(appId, pubFileId)
+    override fun downloadWorkshopItem(
+        appId: Int,
+        pubFileId: Long,
+        outputDir: File,
+        licenses: List<License>,
+        stallTimeoutSec: Long,
+        isCancelled: () -> Boolean,
+        onProgress: (Float) -> Unit,
+        out: (String) -> Unit,
+        onError: (String, Throwable) -> Unit,
+    ) = WorkshopDownloader(steam, out, onError).download(appId, pubFileId, outputDir, licenses, stallTimeoutSec, isCancelled, onProgress)
     override fun close() = steam.close()
 }
 

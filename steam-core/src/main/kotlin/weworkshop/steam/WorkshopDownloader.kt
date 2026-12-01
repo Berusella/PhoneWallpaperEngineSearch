@@ -35,15 +35,45 @@ import java.util.concurrent.atomic.AtomicLong
  *    as installed, and the next run trusts the pre-allocated file -> [DownloadCompleteness]
  *    checks sizes, and chunk checksums when an error was logged or nothing was written.
  *
- * Never throws (except for cancellation of the calling thread): every failure becomes a
- * [Result] with a one-line [Result.reason], and the exception goes to [onError] for the log.
+ * Never throws (except for cancellation of the calling thread): every failure becomes one of
+ * the [Result.Failure] kinds with a one-line [Result.Failure.detail], and the exception goes
+ * to [onError] for the log. Which kind a JavaSteam message means is decided in one place,
+ * [DownloadFailures], so callers never read the wording.
  */
 class WorkshopDownloader(
     private val session: SteamSession,
     private val out: (String) -> Unit,
     private val onError: (String, Throwable) -> Unit = { msg, e -> out("$msg\n${e.stackTraceToString()}") },
 ) {
-    data class Result(val ok: Boolean, val files: Int, val bytes: Long, val reason: String?)
+    /** How a download ended: [Done], or one of a closed set of failure kinds. */
+    sealed interface Result {
+        /** Every file is on disk and passed the completeness check. */
+        data class Done(val files: Int, val bytes: Long) : Result
+
+        /** The download did not finish; [detail] is one plain line for the log and the job's message. */
+        sealed interface Failure : Result {
+            val detail: String
+        }
+
+        /** Nothing arrived for [idleSec] seconds; [lastError] is the first error JavaSteam logged, if any. */
+        data class Stalled(val idleSec: Long, val lastError: String?) : Failure {
+            override val detail: String get() = "no progress for ${idleSec}s" + (lastError?.let { " (last error: $it)" } ?: "")
+        }
+
+        /** Steam refuses this account the item or its depot. */
+        data class NoAccess(override val detail: String) : Failure
+
+        /** Steam has no downloadable content for the item (no manifest, no such file). */
+        data class NotFound(override val detail: String) : Failure
+
+        /** The caller's cancel check turned true. */
+        data object Cancelled : Failure {
+            override val detail: String get() = "cancelled"
+        }
+
+        /** Anything else: local file errors, incomplete downloads, other Steam errors. */
+        data class Failed(override val detail: String) : Failure
+    }
 
     fun download(
         appId: Int,
@@ -59,7 +89,7 @@ class WorkshopDownloader(
             DownloadBookkeeping.prepare(outputDir)?.let(out)
         } catch (e: Exception) {
             onError("Checking the download bookkeeping failed", e)
-            return Result(false, 0, 0, describeFailure(e))
+            return DownloadFailures.of(e)
         }
         var retried = false
         while (true) {
@@ -68,7 +98,7 @@ class WorkshopDownloader(
             } catch (e: InterruptedException) {
                 throw e
             } catch (e: Throwable) {
-                if (e is java.util.concurrent.CancellationException && isCancelled()) return Result(false, 0, 0, "cancelled")
+                if (e is java.util.concurrent.CancellationException && isCancelled()) return Result.Cancelled
                 onError("The download failed", e)
                 if (!retried && DownloadBookkeeping.isBookkeepingError(e)) {
                     retried = true
@@ -76,7 +106,7 @@ class WorkshopDownloader(
                     out("Trying the download once more")
                     continue
                 }
-                return Result(false, 0, 0, describeFailure(e))
+                return DownloadFailures.of(e)
             }
         }
     }
@@ -155,12 +185,9 @@ class WorkshopDownloader(
                     done.get(1, TimeUnit.SECONDS)
                     break
                 } catch (_: TimeoutException) {
-                    if (isCancelled()) return Result(false, 0, 0, "cancelled")
+                    if (isCancelled()) return Result.Cancelled
                     val idle = (System.nanoTime() - lastProgress.get()) / 1_000_000_000
-                    if (idle >= stallTimeoutSec) {
-                        val hint = errors.firstOrNull()?.let { " (last error: $it)" } ?: ""
-                        return Result(false, 0, 0, "no progress for ${idle}s$hint")
-                    }
+                    if (idle >= stallTimeoutSec) return Result.Stalled(idle, errors.firstOrNull())
                 } catch (e: java.util.concurrent.ExecutionException) {
                     throw e.cause ?: e
                 }
@@ -176,8 +203,8 @@ class WorkshopDownloader(
         // Retried CDN errors are logged too, so errors alone don't mean failure. But with no
         // completed depot, an error means the item was skipped (e.g. no access to the depot).
         return when {
-            files.isEmpty() -> Result(false, 0, 0, errors.firstOrNull() ?: "nothing was downloaded")
-            depotsCompleted.get() == 0 && errors.isNotEmpty() -> Result(false, files.size, bytes, errors.first())
+            files.isEmpty() -> errors.firstOrNull()?.let(DownloadFailures::fromSteamText) ?: Result.Failed("nothing was downloaded")
+            depotsCompleted.get() == 0 && errors.isNotEmpty() -> DownloadFailures.fromSteamText(errors.first())
             else -> {
                 if (errors.isNotEmpty()) out("note: ${errors.size} error(s) were logged during the download")
                 if (filesReported.get() == 0) out("note: no files were written in this run (already up to date?)")
@@ -199,18 +226,18 @@ class WorkshopDownloader(
             DownloadCompleteness.check(outputDir, checksums, isCancelled)
         } catch (e: Exception) {
             onError("Checking the finished download failed", e)
-            return Result(false, files, bytes, "the finished download could not be checked (${describeFailure(e)})")
+            return Result.Failed("the finished download could not be checked (${describeFailure(e)})")
         }
         return when (outcome) {
             is DownloadCompleteness.Outcome.Complete -> {
                 out("check: ${outcome.files} files complete${if (outcome.checksums) ", checksums match" else ""}")
-                Result(true, files, bytes, null)
+                Result.Done(files, bytes)
             }
-            DownloadCompleteness.Outcome.Cancelled -> Result(false, 0, 0, "cancelled")
+            DownloadCompleteness.Outcome.Cancelled -> Result.Cancelled
             is DownloadCompleteness.Outcome.Incomplete -> {
                 out("check: ${outcome.why}")
                 out(DownloadBookkeeping.moveAside(outputDir, "the download it records is not complete"))
-                Result(false, files, bytes, "the download is not complete: ${outcome.why}")
+                Result.Failed("the download is not complete: ${outcome.why}")
             }
         }
     }

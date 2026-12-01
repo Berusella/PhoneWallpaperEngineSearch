@@ -28,8 +28,11 @@ import weworkshop.steam.GuardKind
 import weworkshop.steam.LogOnOutcome
 import weworkshop.steam.Page
 import weworkshop.steam.WorkshopCatalog
+import weworkshop.steam.WorkshopDownloader
 import weworkshop.steam.WorkshopItem
+import weworkshop.steam.WorkshopItemInfo
 import weworkshop.steam.WorkshopQuery
+import java.io.File
 import java.io.IOException
 import java.util.ArrayDeque
 import java.util.concurrent.CompletableFuture
@@ -81,7 +84,18 @@ class FakeHandle(val n: Int, private val script: FakeSteam) : SessionHandle {
     override fun credentialsFlow(username: String, password: CharArray, deviceName: String, preferCode: Boolean, listener: AuthListener) =
         CredentialsAuthFlow(script.authBackend, listener, preferCode)
 
-    override val steam = null
+    override fun workshopItemInfo(appId: Int, pubFileId: Long): WorkshopItemInfo? = error("not used here")
+    override fun downloadWorkshopItem(
+        appId: Int,
+        pubFileId: Long,
+        outputDir: File,
+        licenses: List<License>,
+        stallTimeoutSec: Long,
+        isCancelled: () -> Boolean,
+        onProgress: (Float) -> Unit,
+        out: (String) -> Unit,
+        onError: (String, Throwable) -> Unit,
+    ): WorkshopDownloader.Result = error("not used here")
 
     override fun close() {
         closed = true

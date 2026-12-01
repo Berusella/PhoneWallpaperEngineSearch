@@ -1,0 +1,35 @@
+# Glossary
+
+Domain terms as the code uses them. Short on purpose; the code comments have the details.
+
+**Item**: one Steam Workshop entry for Wallpaper Engine (app 431960), named by its numeric id (the "pubfile" id in JavaSteam).
+
+**Item details**: what Steam says about an item before the download (result, title, app, size), from PublishedFile.GetDetails. `ItemInfo` in the app.
+
+**Job**: one queued download of one item, kept in `jobs.json` (`Job`, `QueueFile`). The download queue runs one job at a time.
+
+**Job state**: where a job stands: `queued`, `running`, `done`, `failed`, `cancelled`, `needs_login`, `not_found`, `no_access` (`JobState`). A finished job also has an error code (`stall`, `timeout`, `download`, ...) and a message for the screen.
+
+**Outcome**: the job state, error code and message one run of a job ends with (`Outcome`); `DownloadQueue` turns failure kinds and its own checks into outcomes.
+
+**Waiting**: a job put back at the front of the queue because there is no network or Steam can't be reached; the attempt is not counted.
+
+**Needs sign-in**: the job state `needs_login`: no saved login, or Steam rejected it. The queue pauses until the next sign-in. Decided by the app's Steam connection, never by the downloader.
+
+**Download result**: how `WorkshopDownloader.download` ended: `Done(files, bytes)` or a failure kind.
+
+**Failure kind**: the closed set of ways a download fails, decided in steam-core (`DownloadFailures`, the only code that reads JavaSteam's wording): `Stalled` (no progress for the stall time), `NoAccess` (Steam refuses this account the item or its depot), `NotFound` (Steam has no downloadable content for it), `Cancelled` (the caller's cancel check), `Failed` (anything else, with a detail line). Every kind carries a one-line `detail` for the log.
+
+**Completeness check**: after DepotDownloader reports success, sizes (and checksums when needed) are checked against the manifest (`DownloadCompleteness`); a folder that fails it is a `Failed` download.
+
+**Bookkeeping**: DepotDownloader's own state in `<item folder>/.DepotDownloader/` (installed manifests). Unreadable or untrusted bookkeeping is moved aside so the next run checks every file (`DownloadBookkeeping`).
+
+**Item folder**: `<download folder>/<id>/`, where one item's files land, next to its marker and bookkeeping.
+
+**Marker**: `<item folder>/.we-browser.json`, shared with the we-browser tool: `incomplete` while a download runs or after it failed, `complete` (with title, main file, type, size) after a verified download (`Markers`).
+
+**Main file**: the file that is the wallpaper (`video` in the marker): the video for a Video item, `scene.pkg` for a Scene.
+
+**Conversion**: turning a downloaded Scene into an `.mpkg` the phone app can import (`mpkg-core`, `SceneConversions`); records live in `converted.json` in the app's files folder.
+
+**Slot**: a download runner with its own Steam login id. The app uses one slot (one download at a time).

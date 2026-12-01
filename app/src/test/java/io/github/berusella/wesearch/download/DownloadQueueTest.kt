@@ -26,6 +26,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import weworkshop.steam.WorkshopDownloader.Result as DownloadResult
 
 /** A session the test scripts; [loginId] says which slot it belongs to. */
 class FakeSession(override val loginId: Int, private val env: FakeEnv) : DlSession {
@@ -43,7 +44,7 @@ class FakeSession(override val loginId: Int, private val env: FakeEnv) : DlSessi
         isCancelled: () -> Boolean,
         onProgress: (Float) -> Unit,
         log: (String) -> Unit,
-    ): DlResult {
+    ): DownloadResult {
         env.downloadCalls += id
         env.enter(loginId)
         try {
@@ -71,11 +72,11 @@ class FakeEnv : DownloadEnv {
     var sharedLoginId = false
 
     /** Default: writes a small Video item and succeeds. */
-    var script: suspend FakeSession.(Long, File, () -> Boolean, (Float) -> Unit) -> DlResult = { id, dir, _, progress ->
+    var script: suspend FakeSession.(Long, File, () -> Boolean, (Float) -> Unit) -> DownloadResult = { id, dir, _, progress ->
         writeVideo(dir, id)
         progress(0.5f)
         progress(1f)
-        DlResult(true, 3, 3_000, null)
+        DownloadResult.Done(3, 3_000)
     }
 
     fun enter(loginId: Int) {
@@ -233,25 +234,33 @@ class DownloadQueueTest {
         env.script = { id, dir, _, _ ->
             File(dir, "partial.bin").writeBytes(ByteArray(10))
             when (id) {
-                41L -> DlResult(false, 0, 0, "no progress for 120s (last error: Timeout)")
-                42L -> DlResult(false, 0, 0, "Depot 431960 is not available from this account.")
-                else -> DlResult(false, 0, 0, "a file could not be read or written: disk full")
+                41L -> DownloadResult.Stalled(120, "Timeout")
+                42L -> DownloadResult.NoAccess("Depot 431961 is not available from this account.")
+                44L -> DownloadResult.NotFound("Unable to locate manifest ID for published file 44")
+                45L -> DownloadResult.Stalled(120, null)
+                else -> DownloadResult.Failed("a file could not be read or written: disk full")
             }
         }
         val q = queue(env)
-        listOf(41L, 42L, 43L).forEach { q.enqueue(snap(it)) }
+        listOf(41L, 42L, 43L, 44L, 45L).forEach { q.enqueue(snap(it)) }
         advanceUntilIdle()
         val stall = q.state.value.job(41)!!
         assertEquals(JobState.FAILED, stall.state)
         assertEquals("stall", stall.errorCode)
         assertEquals("No progress for 2 minutes (last error: Timeout). Retry resumes where it left off.", stall.error)
         assertEquals(JobState.NO_ACCESS, q.state(42))
+        assertEquals("no_access", q.state.value.job(42)!!.errorCode)
+        assertEquals(DownloadJobs.Reasons.NO_ACCESS, q.state.value.job(42)!!.error)
         assertEquals("download", q.state.value.job(43)!!.errorCode)
+        assertEquals("The download failed: a file could not be read or written: disk full. Retry resumes where it left off.", q.state.value.job(43)!!.error)
+        assertEquals(JobState.NOT_FOUND, q.state(44))
+        assertEquals(DownloadJobs.Reasons.NOT_FOUND, q.state.value.job(44)!!.error)
+        assertEquals("No progress for 2 minutes (Steam stopped sending). Retry resumes where it left off.", q.state.value.job(45)!!.error)
         // The incomplete marker stays: the Downloaded list offers Resume.
         assertEquals("incomplete", Markers.read(File(root(), "41"))!!.state)
         assertEquals(LibraryEntry.State.INCOMPLETE, Library.entryFor(root(), 41, stall)!!.state)
         // Retry runs it again, and this time it works.
-        env.script = { id, dir, _, _ -> FakeEnv.writeVideo(dir, id); DlResult(true, 3, 3_000, null) }
+        env.script = { id, dir, _, _ -> FakeEnv.writeVideo(dir, id); DownloadResult.Done(3, 3_000) }
         assertTrue(q.retry(41) is DownloadJobs.RetryResult.Queued)
         advanceUntilIdle()
         assertEquals(JobState.DONE, q.state(41))
@@ -263,7 +272,7 @@ class DownloadQueueTest {
         val env = FakeEnv()
         env.script = { _, _, isCancelled, _ ->
             now += 61_000
-            DlResult(false, 0, 0, if (isCancelled()) "cancelled" else "unexpected")
+            if (isCancelled()) DownloadResult.Cancelled else DownloadResult.Failed("unexpected")
         }
         val q = queue(env, timeout = 60)
         q.enqueue(snap(51))
@@ -285,7 +294,7 @@ class DownloadQueueTest {
             q.cancel(62) // and the queued one
             var waited = 0
             while (!isCancelled() && waited++ < 100) delay(1_000)
-            DlResult(false, 0, 0, "cancelled")
+            DownloadResult.Cancelled
         }
         q = queue(env)
         q.enqueue(snap(61))
@@ -306,7 +315,7 @@ class DownloadQueueTest {
         val env = FakeEnv()
         val gate = CompletableDeferred<Unit>()
         val q = queue(env)
-        env.script = { _, _, _, _ -> gate.await(); DlResult(true, 1, 1, null) }
+        env.script = { _, _, _, _ -> gate.await(); DownloadResult.Done(1, 1) }
         q.enqueue(snap(65))
         // Cancel before the scheduler ran anything: the run stops in its preflight.
         q.cancel(65)
@@ -325,10 +334,10 @@ class DownloadQueueTest {
             if (calls == 1) {
                 File(dir, "half.mp4").writeBytes(ByteArray(10))
                 alive = false // Steam dropped the connection mid-download
-                DlResult(false, 0, 0, "cancelled")
+                DownloadResult.Cancelled
             } else {
                 FakeEnv.writeVideo(dir, id)
-                DlResult(true, 3, 3_000, null)
+                DownloadResult.Done(3, 3_000)
             }
         }
         val q = queue(env)
@@ -345,7 +354,7 @@ class DownloadQueueTest {
         val env = FakeEnv()
         env.script = { _, _, _, _ ->
             alive = false
-            DlResult(false, 0, 0, "cancelled")
+            DownloadResult.Cancelled
         }
         val q = queue(env)
         q.enqueue(snap(72))
@@ -364,7 +373,7 @@ class DownloadQueueTest {
             File(dir, "half.mp4").writeBytes(ByteArray(10))
             alive = false
             env.rejectLogin = true // the reconnect's logon is refused
-            DlResult(false, 0, 0, "cancelled")
+            DownloadResult.Cancelled
         }
         val q = queue(env)
         q.enqueue(snap(81))
@@ -380,7 +389,7 @@ class DownloadQueueTest {
         assertEquals(listOf(81L), env.downloadCalls)
         // Signing in again resumes both.
         env.rejectLogin = false
-        env.script = { id, dir, _, _ -> FakeEnv.writeVideo(dir, id); DlResult(true, 3, 3_000, null) }
+        env.script = { id, dir, _, _ -> FakeEnv.writeVideo(dir, id); DownloadResult.Done(3, 3_000) }
         q.resume()
         advanceUntilIdle()
         assertEquals(JobState.DONE, q.state(81))
@@ -445,10 +454,10 @@ class DownloadQueueTest {
                 progress(0.4f)
                 q.setNetwork(false) // airplane mode during the download
                 while (!isCancelled()) delay(100)
-                DlResult(false, 0, 0, "cancelled")
+                DownloadResult.Cancelled
             } else {
                 FakeEnv.writeVideo(dir, id)
-                DlResult(true, 3, 3_000, null)
+                DownloadResult.Done(3, 3_000)
             }
         }
         q = queue(env)
@@ -479,10 +488,10 @@ class DownloadQueueTest {
             if (calls == 1) {
                 q.setNetwork(false)
                 alive = false
-                DlResult(false, 0, 0, "cancelled")
+                DownloadResult.Cancelled
             } else {
                 FakeEnv.writeVideo(dir, id)
-                DlResult(true, 3, 3_000, null)
+                DownloadResult.Done(3, 3_000)
             }
         }
         q = queue(env)
@@ -508,10 +517,10 @@ class DownloadQueueTest {
                 env.login = false
                 var waited = 0
                 while (!isCancelled() && waited++ < 100) delay(1_000)
-                DlResult(false, 0, 0, "cancelled")
+                DownloadResult.Cancelled
             } else {
                 FakeEnv.writeVideo(dir, id)
-                DlResult(true, 3, 3_000, null)
+                DownloadResult.Done(3, 3_000)
             }
         }
         q = queue(env)
@@ -553,7 +562,7 @@ class DownloadQueueTest {
         env.script = { id, dir, _, _ ->
             gates.getValue(id).await()
             FakeEnv.writeVideo(dir, id)
-            DlResult(true, 3, 3_000, null)
+            DownloadResult.Done(3, 3_000)
         }
         val q = queue(env)
         gates.keys.forEach { q.enqueue(snap(it)) }
@@ -580,7 +589,7 @@ class DownloadQueueTest {
         env.script = { id, dir, _, _ ->
             gates.getValue(id).await()
             FakeEnv.writeVideo(dir, id)
-            DlResult(true, 3, 3_000, null)
+            DownloadResult.Done(3, 3_000)
         }
         val q = queue(env, concurrency = 2)
         gates.keys.forEach { q.enqueue(snap(it)) }
@@ -607,7 +616,7 @@ class DownloadQueueTest {
             File(dir, "half.mp4").writeBytes(ByteArray(10))
             progress(0.4f)
             never.await()
-            DlResult(true, 1, 1, null)
+            DownloadResult.Done(1, 1)
         }
         val scope1 = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         val q1 = queue(env, scope = scope1)
@@ -665,10 +674,10 @@ class DownloadQueueTest {
                 q.suspendAll() // Android's foreground-service time limit
                 var waited = 0
                 while (!isCancelled() && waited++ < 100) delay(1_000)
-                DlResult(false, 0, 0, "cancelled")
+                DownloadResult.Cancelled
             } else {
                 FakeEnv.writeVideo(dir, id)
-                DlResult(true, 3, 3_000, null)
+                DownloadResult.Done(3, 3_000)
             }
         }
         q = queue(env)
@@ -729,7 +738,7 @@ class DownloadQueueTest {
             q.setNetwork(false) // the network goes away...
             q.cancel(id) // ...and the user taps Cancel while the job winds down
             while (!isCancelled()) delay(100)
-            DlResult(false, 0, 0, "cancelled")
+            DownloadResult.Cancelled
         }
         q = queue(env)
         q.enqueue(snap(801))

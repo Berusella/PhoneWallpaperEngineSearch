@@ -4,10 +4,11 @@ import android.content.Context
 import android.media.MediaScannerConnection
 import android.os.StatFs
 import `in`.dragonbra.javasteam.enums.EResult
+import `in`.dragonbra.javasteam.steam.handlers.steamapps.License
 import io.github.berusella.wesearch.log.AppLog
 import io.github.berusella.wesearch.logic.Phase
-import io.github.berusella.wesearch.steam.Live
 import io.github.berusella.wesearch.steam.LinkState
+import io.github.berusella.wesearch.steam.SessionHandle
 import io.github.berusella.wesearch.steam.SteamConnection
 import kotlinx.coroutines.runInterruptible
 import weworkshop.steam.CryptoCheck
@@ -62,63 +63,68 @@ class SteamDownloadEnv(
 
     override suspend fun <T> withSession(slot: Int, block: suspend (DlSession) -> T): T {
         require(slot == 0) { "one download at a time (slot $slot)" }
-        return connection.withSession(requireUser = true) { live -> block(Session(live)) }
+        return connection.withSession(requireUser = true) { live -> block(SteamDlSession(live.handle, live.licenses)) }
     }
 
     override fun mediaScan(files: List<File>) {
         if (files.isNotEmpty()) MediaScannerConnection.scanFile(context, files.map { it.path }.toTypedArray(), null, null)
     }
+}
 
-    private class Session(private val live: Live) : DlSession {
-        private val steam = checkNotNull(live.handle.steam) { "no Steam session" }
+/**
+ * [DlSession] over one signed-in [SessionHandle]: item details mapped to [ItemInfo.Status], and
+ * the download with its lines in the app log ("dl <id>: …") and, redacted, in the job's log.
+ */
+internal class SteamDlSession(private val handle: SessionHandle, private val licenses: List<License>) : DlSession {
+    override val loginId: Int = SteamConnection.LOGIN_ID
+    override val alive: Boolean get() = handle.isLoggedOn
 
-        override val loginId: Int = SteamConnection.LOGIN_ID
-        override val alive: Boolean get() = live.handle.isLoggedOn
+    override suspend fun itemInfo(id: Long): ItemInfo? {
+        val app = WorkshopPaths.WALLPAPER_ENGINE_APP_ID
+        val info = runInterruptible { handle.workshopItemInfo(app, id) } ?: return null
+        AppLog.i(
+            "Item details: result ${info.result}, app ${info.consumerAppId}, file type ${info.fileType}, " +
+                "size ${WorkshopPaths.describeSize(info.fileSize)}, manifest ${info.manifestId}, banned ${info.banned}",
+        )
+        val status = when (info.result) {
+            EResult.OK -> ItemInfo.Status.OK
+            EResult.FileNotFound, EResult.Invalid -> ItemInfo.Status.NOT_FOUND
+            EResult.AccessDenied, EResult.Banned -> ItemInfo.Status.NO_ACCESS
+            else -> ItemInfo.Status.OTHER
+        }
+        return ItemInfo(status, info.title.ifBlank { null }, info.consumerAppId, info.fileSize.takeIf { it > 0 }, info.result.toString())
+    }
 
-        override suspend fun itemInfo(id: Long): ItemInfo? {
-            val app = WorkshopPaths.WALLPAPER_ENGINE_APP_ID
-            val info = runInterruptible { steam.getWorkshopItemInfo(app, id) } ?: return null
-            AppLog.i(
-                "Item details: result ${info.result}, app ${info.consumerAppId}, file type ${info.fileType}, " +
-                    "size ${WorkshopPaths.describeSize(info.fileSize)}, manifest ${info.manifestId}, banned ${info.banned}",
+    override suspend fun download(
+        id: Long,
+        dir: File,
+        stallSec: Long,
+        isCancelled: () -> Boolean,
+        onProgress: (Float) -> Unit,
+        log: (String) -> Unit,
+    ): WorkshopDownloader.Result {
+        val r = runInterruptible {
+            handle.downloadWorkshopItem(
+                appId = WorkshopPaths.WALLPAPER_ENGINE_APP_ID,
+                pubFileId = id,
+                outputDir = dir,
+                licenses = licenses,
+                stallTimeoutSec = stallSec,
+                isCancelled = isCancelled,
+                onProgress = onProgress,
+                out = { line ->
+                    AppLog.i("dl $id: $line")
+                    log(AppLog.redactor.redact(line))
+                },
+                onError = { msg, e -> AppLog.e("dl $id: $msg", e) },
             )
-            val status = when (info.result) {
-                EResult.OK -> ItemInfo.Status.OK
-                EResult.FileNotFound, EResult.Invalid -> ItemInfo.Status.NOT_FOUND
-                EResult.AccessDenied, EResult.Banned -> ItemInfo.Status.NO_ACCESS
-                else -> ItemInfo.Status.OTHER
-            }
-            return ItemInfo(status, info.title.ifBlank { null }, info.consumerAppId, info.fileSize.takeIf { it > 0 }, info.result.toString())
         }
-
-        override suspend fun download(
-            id: Long,
-            dir: File,
-            stallSec: Long,
-            isCancelled: () -> Boolean,
-            onProgress: (Float) -> Unit,
-            log: (String) -> Unit,
-        ): DlResult {
-            val r = runInterruptible {
-                WorkshopDownloader(
-                    steam,
-                    out = { line ->
-                        AppLog.i("dl $id: $line")
-                        log(AppLog.redactor.redact(line))
-                    },
-                    onError = { msg, e -> AppLog.e("dl $id: $msg", e) },
-                ).download(
-                    appId = WorkshopPaths.WALLPAPER_ENGINE_APP_ID,
-                    pubFileId = id,
-                    outputDir = dir,
-                    licenses = live.licenses,
-                    stallTimeoutSec = stallSec,
-                    isCancelled = isCancelled,
-                    onProgress = onProgress,
-                )
-            }
-            AppLog.i("dl $id: RESULT ${if (r.ok) "OK ${r.bytes} bytes, ${r.files} files" else "FAILED ${r.reason}"}")
-            return DlResult(r.ok, r.files, r.bytes, r.reason)
-        }
+        AppLog.i(
+            "dl $id: RESULT " + when (r) {
+                is WorkshopDownloader.Result.Done -> "OK ${r.bytes} bytes, ${r.files} files"
+                is WorkshopDownloader.Result.Failure -> "FAILED ${r.detail}"
+            },
+        )
+        return r
     }
 }

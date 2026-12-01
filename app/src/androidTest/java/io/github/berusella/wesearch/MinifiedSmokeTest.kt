@@ -84,8 +84,9 @@ class MinifiedSmokeTest {
                     errors += "$m: ${e.javaClass.name}: ${e.message}"
                     say("dl error: $m: ${e.javaClass.name}: ${e.message}")
                 }).download(431960, 2717470446L, dir, licenses = emptyList(), stallTimeoutSec = 60)
-                say("minified: anonymous download -> ok ${res.ok}, reason \"${res.reason}\"")
-                val all = (errors + listOfNotNull(res.reason)).joinToString(" | ")
+                val detail = (res as? WorkshopDownloader.Result.Failure)?.detail
+                say("minified: anonymous download -> ${res.javaClass.simpleName}, detail \"$detail\"")
+                val all = (errors + listOfNotNull(detail)).joinToString(" | ")
                 assertFalse("R8 removed something the downloader needs: $all", r8Problems.containsMatchIn(all))
             }
         } finally {

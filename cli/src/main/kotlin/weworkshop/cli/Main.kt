@@ -333,12 +333,15 @@ class Cli {
 
         val res = WorkshopDownloader(s, ::out).download(WALLPAPER_ENGINE_APP_ID, pubFileId, outputDir, licenses)
         printMemory()
-        return if (res.ok) {
-            out("RESULT: OK ${res.bytes} bytes, ${res.files} files")
-            EXIT_OK
-        } else {
-            out("RESULT: FAILED ${res.reason}")
-            EXIT_FAIL
+        return when (res) {
+            is WorkshopDownloader.Result.Done -> {
+                out("RESULT: OK ${res.bytes} bytes, ${res.files} files")
+                EXIT_OK
+            }
+            is WorkshopDownloader.Result.Failure -> {
+                out("RESULT: FAILED ${res.detail}")
+                EXIT_FAIL
+            }
         }
     }
 
