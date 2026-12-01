@@ -2,6 +2,7 @@ package io.github.berusella.wesearch.logic
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -131,5 +132,18 @@ class DownloadFolderTest {
         assertTrue(DownloadFolder.isInside("/a/b", "/a"))
         assertTrue(DownloadFolder.isInside("/a", "/a/"))
         assertFalse(DownloadFolder.isInside("/ab", "/a"))
+    }
+
+    /** Review 1, B-L6: shared storage ignores letter case, so "android/data" is Android/data. */
+    @Test
+    fun theAndroidRuleIgnoresLetterCase() {
+        val root = File("/storage/emulated/0")
+        for (p in listOf("/storage/emulated/0/android/data/x", "/storage/emulated/0/ANDROID/obb", "/storage/emulated/0/Android")) {
+            assertTrue(p, DownloadFolder.placeProblem(File(p), root)!!.startsWith("Android/data and Android/obb"))
+        }
+        val priv = File("/storage/emulated/0/Android/data/io.github.berusella.wesearch")
+        assertTrue(DownloadFolder.placeProblem(File("/storage/emulated/0/android/DATA/io.github.berusella.wesearch/files"), root, listOf(priv))!!.contains("app-private"))
+        assertNull(DownloadFolder.placeProblem(File("/storage/emulated/0/Androids"), root))
+        assertNull(DownloadFolder.placeProblem(File("/storage/emulated/0/Download/WE-Workshop"), root))
     }
 }
