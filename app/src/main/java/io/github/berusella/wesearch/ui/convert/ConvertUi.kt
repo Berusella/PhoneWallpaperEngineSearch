@@ -2,7 +2,9 @@
 
 package io.github.berusella.wesearch.ui.convert
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -36,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -51,6 +56,7 @@ import io.github.berusella.wesearch.ui.theme.WeShapes
 import io.github.berusella.wesearch.ui.theme.WeSpacing
 import io.github.berusella.wesearch.ui.theme.WeType
 import kotlinx.coroutines.launch
+import weworkshop.mpkg.HeavyShader
 import weworkshop.mpkg.Quality
 import weworkshop.mpkg.ScenePlan
 
@@ -115,10 +121,24 @@ fun PhoneConvertBlock(
                 ProgressBar(state.fraction)
             }
             is PhoneState.Converted -> {
-                Box(Modifier.testTag(CONVERT_STATE_TAG)) { StateWord(state.summary, WeColors.ok, WeIcons.check) }
+                if (state.outdated) {
+                    Box(Modifier.testTag(CONVERT_STATE_TAG)) { StateWord("Converted with an older version", WeColors.warn, WeIcons.warning) }
+                    Text(
+                        "Convert again to get this version's fixes. The current file: ${state.sizeText.ifEmpty { "size unknown" }}.",
+                        style = WeType.caption, color = WeColors.text2,
+                    )
+                } else {
+                    Box(Modifier.testTag(CONVERT_STATE_TAG)) { StateWord(state.summary, WeColors.ok, WeIcons.check) }
+                }
                 Text(state.path, style = WeType.mono, color = WeColors.text2)
-                for (n in state.notes) Text(n, style = WeType.caption, color = WeColors.text2)
-                if (showActions) Actions { PhoneConvertButtons(state, actions) }
+                // Notes from an older converter describe that file; they're hidden once it is outdated.
+                if (!state.outdated) for (n in state.notes) Note(n)
+                if (showActions) {
+                    Actions {
+                        PhoneConvertButtons(state, actions)
+                        for (a in phoneMenuActions(state, actions)) WeButton(a.label, onClick = a.onClick, kind = if (a.danger) WeButtonKind.DANGER else WeButtonKind.TEXT)
+                    }
+                }
             }
             is PhoneState.Failed -> {
                 Box(Modifier.testTag(CONVERT_STATE_TAG)) { StateWord("Conversion failed", WeColors.warn, WeIcons.warning) }
@@ -126,13 +146,47 @@ fun PhoneConvertBlock(
                 state.previous?.let { p ->
                     Text("The earlier file is still there: ${p.summary.removePrefix("Converted · ")}.", style = WeType.caption, color = WeColors.text2)
                 }
-                if (showActions) Actions { PhoneConvertButtons(state, actions) }
+                if (showActions) {
+                    Actions {
+                        PhoneConvertButtons(state, actions)
+                        for (a in phoneMenuActions(state, actions)) WeButton(a.label, onClick = a.onClick, kind = if (a.danger) WeButtonKind.DANGER else WeButtonKind.TEXT)
+                    }
+                }
             }
         }
     }
 }
 
-/** The text actions of [state] (Queued and Converting have Cancel on their state line instead). */
+/** A note under a converted file; the heavy-scene warning stands out with an icon. */
+@Composable
+private fun Note(n: String) {
+    if (n == HeavyShader.NOTE) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(WeIcons.warning, contentDescription = null, tint = WeColors.warn, modifier = Modifier.padding(top = 1.dp).size(14.dp))
+            Text(n, style = WeType.caption, color = WeColors.warn)
+        }
+    } else {
+        Text(n, style = WeType.caption, color = WeColors.text2)
+    }
+}
+
+/** A secondary action of a conversion state (a Downloads row puts these into its menu). */
+class PhoneMenuAction(val label: String, val onClick: () -> Unit, val danger: Boolean = false)
+
+/** The actions besides [PhoneConvertButtons]' primary one. */
+fun phoneMenuActions(state: PhoneState, actions: ConvertActions): List<PhoneMenuAction> = when (state) {
+    is PhoneState.Converted -> listOfNotNull(
+        if (state.outdated) PhoneMenuAction("Open in Wallpaper Engine", { actions.onOpen(state) }) else PhoneMenuAction("Convert again", actions.onConvert),
+        PhoneMenuAction("Delete converted file", actions.onDelete, danger = true),
+    )
+    is PhoneState.Failed -> listOfNotNull(state.previous?.let { p -> PhoneMenuAction("Open in Wallpaper Engine", { actions.onOpen(p) }) })
+    else -> emptyList()
+}
+
+/**
+ * The primary text action of [state] (Queued and Converting have Cancel on their state line
+ * instead); the others are [phoneMenuActions]. A file from an older converter gets Convert again.
+ */
 @Composable
 fun PhoneConvertButtons(state: PhoneState, actions: ConvertActions) {
     when (state) {
@@ -140,16 +194,53 @@ fun PhoneConvertButtons(state: PhoneState, actions: ConvertActions) {
             "Convert for phone", onClick = actions.onConvert, kind = WeButtonKind.TEXT, textColor = WeColors.accent,
             modifier = Modifier.testTag(CONVERT_BUTTON_TAG),
         )
-        is PhoneState.Converted -> {
+        is PhoneState.Converted -> if (state.outdated) {
+            WeButton("Convert again", onClick = actions.onConvert, kind = WeButtonKind.TEXT, textColor = WeColors.accent, modifier = Modifier.testTag(CONVERT_BUTTON_TAG))
+        } else {
             WeButton("Open in Wallpaper Engine", onClick = { actions.onOpen(state) }, kind = WeButtonKind.TEXT, textColor = WeColors.accent)
-            WeButton("Convert again", onClick = actions.onConvert, kind = WeButtonKind.TEXT)
-            WeButton("Delete converted file", onClick = actions.onDelete, kind = WeButtonKind.DANGER)
         }
-        is PhoneState.Failed -> {
-            WeButton("Try again", onClick = actions.onConvert, kind = WeButtonKind.TEXT, textColor = WeColors.accent, modifier = Modifier.testTag(CONVERT_BUTTON_TAG))
-            state.previous?.let { p -> WeButton("Open in Wallpaper Engine", onClick = { actions.onOpen(p) }, kind = WeButtonKind.TEXT) }
-        }
+        is PhoneState.Failed -> WeButton("Try again", onClick = actions.onConvert, kind = WeButtonKind.TEXT, textColor = WeColors.accent, modifier = Modifier.testTag(CONVERT_BUTTON_TAG))
         else -> Unit
+    }
+}
+
+fun moreTag(id: Long) = "row-more-$id"
+
+/** An item of [MoreMenu]. */
+class MenuEntry(val label: String, val onClick: () -> Unit, val danger: Boolean = false, val tag: String? = null)
+
+/** A ⋮ button with a dropdown of [entries] (a Downloads row's less common actions). */
+@Composable
+fun MoreMenu(entries: List<MenuEntry>, description: String, modifier: Modifier = Modifier, initiallyOpen: Boolean = false) {
+    var open by remember { mutableStateOf(initiallyOpen) }
+    Box(modifier) {
+        Box(
+            Modifier
+                .size(WeSpacing.target)
+                .clickable(role = Role.Button, onClick = { open = true })
+                .semantics { contentDescription = description },
+            contentAlignment = Alignment.Center,
+        ) { Icon(WeIcons.moreVert, contentDescription = null, tint = WeColors.text, modifier = Modifier.size(22.dp)) }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            shape = WeShapes.control,
+            containerColor = WeColors.surface2,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            border = BorderStroke(WeSpacing.hairline, WeColors.lineStrong),
+        ) {
+            for (e in entries) {
+                DropdownMenuItem(
+                    text = { Text(e.label, style = WeType.body, color = if (e.danger) WeColors.exc else WeColors.text) },
+                    onClick = {
+                        open = false
+                        e.onClick()
+                    },
+                    modifier = e.tag?.let { Modifier.testTag(it) } ?: Modifier,
+                )
+            }
+        }
     }
 }
 

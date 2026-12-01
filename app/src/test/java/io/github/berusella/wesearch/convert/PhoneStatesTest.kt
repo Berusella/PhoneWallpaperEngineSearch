@@ -3,6 +3,7 @@ package io.github.berusella.wesearch.convert
 import io.github.berusella.wesearch.download.ConvertedFile
 import io.github.berusella.wesearch.download.LibraryEntry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,6 +54,24 @@ class PhoneStatesTest {
         // a record for another file name (renamed title) is not used
         val other = PhoneStates.of(entry("Scene", converted = file), ConversionsState(records = mapOf(5L to rec.copy(file = "5 - Old.mpkg")))) as PhoneState.Converted
         assertNull(other.quality)
+    }
+
+    @Test
+    fun olderConverterRevisionIsOutdated() {
+        val old = ConvertRecord(5, file.name, "auto", 1, file.bytes, emptyList(), at = 2_000)
+        val c = PhoneStates.of(entry("Scene", converted = file), ConversionsState(records = mapOf(5L to old))) as PhoneState.Converted
+        assertTrue("a record without revision comes from 0.9", c.outdated)
+        assertEquals("Original · 10.0 MB", c.sizeText)
+        val now = old.copy(revision = weworkshop.mpkg.SceneConverter.REVISION)
+        assertFalse((PhoneStates.of(entry("Scene", converted = file), ConversionsState(records = mapOf(5L to now))) as PhoneState.Converted).outdated)
+        // no record (reinstall): unknown, not flagged
+        assertFalse((PhoneStates.of(entry("Scene", converted = file), ConversionsState()) as PhoneState.Converted).outdated)
+        // converted.json from 0.9 reads with revision 1
+        val json = io.github.berusella.wesearch.data.JsonStore.JSON.decodeFromString(
+            io.github.berusella.wesearch.convert.ConvertFile.serializer(),
+            "{\"v\":1,\"records\":[{\"id\":5,\"file\":\"x.mpkg\",\"quality\":\"auto\",\"divisor\":1,\"bytes\":3,\"at\":1}]}",
+        )
+        assertEquals(1, json.records.single().revision)
     }
 
     @Test

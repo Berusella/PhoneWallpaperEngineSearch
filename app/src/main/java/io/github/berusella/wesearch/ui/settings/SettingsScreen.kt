@@ -147,6 +147,8 @@ fun SettingsScreen(
             }
             Section("Wallpaper Engine on Android") {
                 Fact("Scene wallpapers work on the phone after conversion (built in). Video wallpapers import as they are.")
+                Fact("Scenes with heavy effects (for example light rays drawn step by step for every pixel) may run slowly; the converter says so when it finds one.")
+                Fact("Not tested yet in converted scenes: scripts (such as clocks), particles, and whether the wallpaper's options can be changed on the phone. The options' saved values are applied.")
                 Fact("Web and Application wallpapers do not work.")
                 Fact("Playback is silent.")
                 Fact("Video above 1920×1088 may stutter or show glitches on phones like this one.")

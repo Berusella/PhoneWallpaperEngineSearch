@@ -16,7 +16,13 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.github.takahirom.roborazzi.captureScreenRoboImage
+import androidx.compose.ui.test.performClick
+import io.github.berusella.wesearch.ui.convert.moreTag
+import weworkshop.mpkg.HeavyShader
+import weworkshop.mpkg.SceneConverter
 import io.github.berusella.wesearch.convert.ConversionsState
 import io.github.berusella.wesearch.convert.ConvertFailure
 import io.github.berusella.wesearch.convert.ConvertRecord
@@ -109,14 +115,23 @@ class ConvertScreenshotTest {
     private val converting = scene(2, "Neon rain over a quiet harbour city")
     private val converted = scene(3, "Puppet theatre", converted = true)
     private val failed = scene(4, "Mecha hangar idle loop")
+    private val outdated = scene(5, "Paper boats on a pond", converted = true)
 
     private val conv = ConversionsState(
         running = ConvertRunning(ConvertRequest(converting.id, converting.title, Quality.AUTO), ConvertProgress(ConvertProgress.Step.TEXTURE, 3, 6)),
         records = mapOf(
             converted.id to ConvertRecord(
                 converted.id, converted.converted!!.name, "half", 2, 10_026_472,
-                listOf("Sound removed; Wallpaper Engine on Android is silent.", "1 shader adjusted for the phone's graphics (2 edits)."), t,
+                listOf(
+                    "Sound removed; Wallpaper Engine on Android is silent.",
+                    "2 compressed (DXT) textures converted to plain pictures; the phone's graphics can't read DXT.",
+                    "Adjusted 1 shader for the phone's graphics.",
+                    HeavyShader.NOTE,
+                ),
+                t, SceneConverter.REVISION,
             ),
+            // made by 0.9 (no revision in converted.json)
+            outdated.id to ConvertRecord(outdated.id, outdated.converted!!.name, "auto", 1, 10_026_472, listOf("1 compressed (DXT) texture copied unchanged."), t),
         ),
         failures = mapOf(
             failed.id to ConvertFailure(
@@ -140,7 +155,7 @@ class ConvertScreenshotTest {
     @Test
     @Config(qualifiers = TALL360)
     fun downloadedStates360() = capture("100_convert_downloaded_states_360") {
-        Downloads(listOf(notConverted, converting, converted, failed, video))
+        Downloads(listOf(notConverted, converting, converted, outdated, failed, video))
     }
 
     @Test
@@ -153,6 +168,28 @@ class ConvertScreenshotTest {
     @Config(qualifiers = W360)
     fun downloadedConverted360LargeText() = capture("102_convert_downloaded_converted_360_font130", fontScale = 1.3f) {
         Downloads(listOf(converted))
+    }
+
+    @Test
+    @Config(qualifiers = W360)
+    fun downloadedOutdated360() = capture("108_convert_downloaded_outdated_360") {
+        Downloads(listOf(outdated, converted))
+    }
+
+    @Test
+    @Config(qualifiers = W360)
+    fun downloadedOutdated360LargeText() = capture("109_convert_downloaded_outdated_360_font130", fontScale = 1.3f) {
+        Downloads(listOf(outdated))
+    }
+
+    @OptIn(ExperimentalRoborazziApi::class)
+    @Test
+    @Config(qualifiers = W360)
+    fun downloadedRowMenu360() {
+        compose.setContent { Shot { Downloads(listOf(converted, video)) } }
+        compose.onNodeWithTag(moreTag(converted.id)).performClick()
+        compose.waitForIdle()
+        captureScreenRoboImage("build/outputs/roborazzi/110_convert_downloaded_row_menu_360.png")
     }
 
     private val plan = ScenePlan(
@@ -237,7 +274,7 @@ class ConvertScreenshotTest {
         val scroll = ScrollState(0)
         val id = DetailFixtures.scene.id
         val file = ConvertedFile("$id - Scene.mpkg", "$out/$id - Scene.mpkg", 30_848_303, t)
-        val state = ConversionsState(records = mapOf(id to ConvertRecord(id, file.name, "auto", 1, file.bytes, listOf("Sound removed; Wallpaper Engine on Android is silent."), t)))
+        val state = ConversionsState(records = mapOf(id to ConvertRecord(id, file.name, "auto", 1, file.bytes, listOf("Sound removed; Wallpaper Engine on Android is silent."), t, SceneConverter.REVISION)))
         compose.setContent { Shot(1.3f) { Detail(scroll, PhoneStates.of(id, file, state)) } }
         scrollToBox(scroll)
         compose.onNodeWithTag(SHOT).captureRoboImage("build/outputs/roborazzi/107_convert_detail_scene_converted_360_font130.png")

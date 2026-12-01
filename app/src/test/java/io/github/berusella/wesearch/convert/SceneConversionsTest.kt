@@ -123,6 +123,7 @@ class SceneConversionsTest {
         assertEquals(f.name, rec.file)
         assertEquals(2, rec.divisor)
         assertEquals("half", rec.quality)
+        assertEquals(weworkshop.mpkg.SceneConverter.REVISION, rec.revision)
         assertTrue(rec.notes.contains("Sound removed; Wallpaper Engine on Android is silent."))
         // converted.json survives a restart
         val again = manager()

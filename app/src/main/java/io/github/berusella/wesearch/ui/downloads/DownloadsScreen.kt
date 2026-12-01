@@ -465,7 +465,14 @@ private fun PathLine(path: String, onCopy: (String) -> Unit) {
 }
 
 @Composable
-private fun LibraryRow(e: LibraryEntry, job: Job?, phone: PhoneState?, actions: DownloadsActions, onDelete: () -> Unit, onDeleteConverted: () -> Unit) {
+private fun LibraryRow(
+    e: LibraryEntry,
+    job: Job?,
+    phone: PhoneState?,
+    actions: DownloadsActions,
+    onDelete: () -> Unit,
+    onDeleteConverted: () -> Unit,
+) {
     val active = job?.state?.active == true
     val (word, kind) = when {
         active -> DownloadJobs.phaseText(job!!) to DownloadRowModel.StateKind.ACTIVE
@@ -499,19 +506,35 @@ private fun LibraryRow(e: LibraryEntry, job: Job?, phone: PhoneState?, actions: 
             if (phone != null && !active) PhoneConvertBlock(phone, convertActions, Modifier.padding(top = 4.dp), id = e.id, showActions = false)
         },
     ) {
+        val sceneActions = phone != null && !active
         FlowRow {
-            // A Scene's conversion actions first, in the same row as the item's (one block of buttons).
-            if (phone != null && !active) io.github.berusella.wesearch.ui.convert.PhoneConvertButtons(phone, convertActions)
-            if (e.state == LibraryEntry.State.INCOMPLETE && !active) {
-                WeButton("Resume", onClick = { actions.onResume(e) }, kind = WeButtonKind.TEXT, textColor = WeColors.accent)
-            }
-            WeButton("Open details", onClick = { actions.onOpenEntry(e) }, kind = WeButtonKind.TEXT)
-            if (!active) {
-                WeButton(
-                    "Delete", onClick = onDelete, kind = WeButtonKind.DANGER,
-                    modifier = Modifier.testTag(dlDeleteTag(e.id)),
-                    description = "Delete ${e.title.ifBlank { "item ${e.id}" }}",
+            if (sceneActions) {
+                // A Scene: its next step as the one visible action, everything else in the menu, so
+                // the row stays one line at 360 dp (five text buttons wrapped to three lines).
+                io.github.berusella.wesearch.ui.convert.PhoneConvertButtons(phone!!, convertActions)
+                if (e.state == LibraryEntry.State.INCOMPLETE) {
+                    WeButton("Resume", onClick = { actions.onResume(e) }, kind = WeButtonKind.TEXT, textColor = WeColors.accent)
+                }
+                val entries = io.github.berusella.wesearch.ui.convert.phoneMenuActions(phone, convertActions)
+                    .map { io.github.berusella.wesearch.ui.convert.MenuEntry(it.label, it.onClick, it.danger) } +
+                    io.github.berusella.wesearch.ui.convert.MenuEntry("Open details", { actions.onOpenEntry(e) }) +
+                    io.github.berusella.wesearch.ui.convert.MenuEntry("Delete download", onDelete, danger = true, tag = dlDeleteTag(e.id))
+                io.github.berusella.wesearch.ui.convert.MoreMenu(
+                    entries, "More actions for ${e.title.ifBlank { "item ${e.id}" }}",
+                    Modifier.testTag(io.github.berusella.wesearch.ui.convert.moreTag(e.id)),
                 )
+            } else {
+                if (e.state == LibraryEntry.State.INCOMPLETE && !active) {
+                    WeButton("Resume", onClick = { actions.onResume(e) }, kind = WeButtonKind.TEXT, textColor = WeColors.accent)
+                }
+                WeButton("Open details", onClick = { actions.onOpenEntry(e) }, kind = WeButtonKind.TEXT)
+                if (!active) {
+                    WeButton(
+                        "Delete", onClick = onDelete, kind = WeButtonKind.DANGER,
+                        modifier = Modifier.testTag(dlDeleteTag(e.id)),
+                        description = "Delete ${e.title.ifBlank { "item ${e.id}" }}",
+                    )
+                }
             }
         }
     }

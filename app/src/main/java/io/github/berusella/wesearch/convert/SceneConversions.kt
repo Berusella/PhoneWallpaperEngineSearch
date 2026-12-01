@@ -37,6 +37,8 @@ data class ConvertRecord(
     val bytes: Long,
     val notes: List<String> = emptyList(),
     val at: Long,
+    /** [SceneConverter.REVISION] of the converter that made the file; records from 0.9 have none (1). */
+    val revision: Int = 1,
 )
 
 @Serializable
@@ -291,7 +293,7 @@ class SceneConversions(
             )
             // The new file is complete: older ones for this item (another title or name) go.
             for (f in outputsOf(id)) if (f.name != out.name) f.delete()
-            val rec = ConvertRecord(id, out.name, req.quality.wire, divisor, r.bytes, r.notes, clock())
+            val rec = ConvertRecord(id, out.name, req.quality.wire, divisor, r.bytes, r.notes, clock(), SceneConverter.REVISION)
             synchronized(lock) { _state.update { it.copy(records = it.records + (id to rec), failures = it.failures - id) } }
             save()
             try {

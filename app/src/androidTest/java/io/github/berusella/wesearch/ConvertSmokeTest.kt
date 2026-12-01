@@ -49,6 +49,10 @@ import java.util.zip.DeflaterOutputStream
  *  - Half: header keeps the size, the mip is reduced, pixels equal the area filter;
  *  - a stale .part file is removed when the converter loads; Cancel during a big texture leaves
  *    neither a package nor a .part file;
+ *  - DXT1 and DXT5 textures encoded here from a known pattern (with transparency) come out as RGBA
+ *    within DXT's quantisation of the pattern and equal to mpkg-core's decoder; a user property's
+ *    value from project.json is written into scene.json; the revision-2 shader rules ran on a
+ *    synthetic shader (tanh, a redefined fract(), gl_Position in a fragment shader);
  *  - time and memory of a 3072 x 1536 texture at Original and Half go to the log.
  */
 @RunWith(AndroidJUnit4::class)
@@ -126,15 +130,105 @@ class ConvertSmokeTest {
         for ((_, d) in entries) o.write(d)
     }
 
-    private val sceneJson = "{\r\n\t\"general\" : \r\n\t{\r\n\t\t\"ambientcolor\" : \"0.3 0.3 0.3\"\r\n\t},\r\n\t\"objects\" : []\r\n}"
+    private val sceneJson = "{\r\n\t\"general\" : \r\n\t{\r\n\t\t\"ambientcolor\" : \"0.3 0.3 0.3\"\r\n\t},\r\n\t\"objects\" : \r\n\t[\r\n" +
+        "\t\t{\r\n\t\t\t\"color\" : \r\n\t\t\t{\r\n\t\t\t\t\"user\" : \"tint\",\r\n\t\t\t\t\"value\" : \"1.00000 0.00000 0.00000\"\r\n\t\t\t},\r\n" +
+        "\t\t\t\"name\" : \"Layer\"\r\n\t\t}\r\n\t]\r\n}"
     private val shader = "uniform float feather;\nvarying vec3 v_TexCoord;\nvoid main() {\n\tfloat a = smoothstep(feather, 0, v_TexCoord.x);\n\tgl_FragColor = vec4(a);\n}\n"
+
+    /** A synthetic shader with the three problems revision 2 fixes (not taken from any wallpaper). */
+    private val shader2 = "varying vec2 v_TexCoord;\n\nconst float fract(float x) {\n    return x - floor(x);\n}\n\nvec3 glow(vec3 c) {\n    return c * 2.0;\n}\n\n" +
+        "void main() {\n    vec3 c = tanh(glow(vec3(v_TexCoord, 1.0)));\n    c -= fract(gl_Position.x) * 0.1;\n    gl_FragColor = vec4(c, 1.0);\n}\n"
+
+    /** The pattern for the DXT textures: smooth colour, alpha 0 on some pixels (DXT1) or a ramp (DXT5). */
+    private fun dxtPattern(w: Int, h: Int, ramp: Boolean): ByteArray {
+        val px = ByteArray(w * h * 4)
+        for (y in 0 until h) for (x in 0 until w) {
+            val o = (y * w + x) * 4
+            px[o] = (x * 16).toByte(); px[o + 1] = (y * 20).toByte(); px[o + 2] = (200 - x * 8).toByte()
+            px[o + 3] = if (ramp) (x * 15 + y * 3).toByte() else if ((x + y) % 5 == 0) 0 else -1
+        }
+        return px
+    }
+
+    /** A small DXT1/DXT5 encoder (colour bounding box, nearest palette entry), enough for a test pattern. */
+    private fun dxtEncode(px: ByteArray, w: Int, h: Int, dxt5: Boolean): ByteArray {
+        val bw = (w + 3) / 4
+        val bh = (h + 3) / 4
+        val bs = if (dxt5) 16 else 8
+        val out = ByteArray(bw * bh * bs)
+        fun e5(v: Int) = (v shl 3) or (v shr 2)
+        fun e6(v: Int) = (v shl 2) or (v shr 4)
+        fun rgb(c: Int) = intArrayOf(e5(c shr 11), e6((c shr 5) and 63), e5(c and 31))
+        for (by in 0 until bh) for (bx in 0 until bw) {
+            val pix = (0 until 16).map { i ->
+                val x = minOf(bx * 4 + (i and 3), w - 1)
+                val y = minOf(by * 4 + (i shr 2), h - 1)
+                IntArray(4) { k -> px[(y * w + x) * 4 + k].toInt() and 0xff }
+            }
+            val lo = IntArray(3) { k -> pix.minOf { it[k] } }
+            val hi = IntArray(3) { k -> pix.maxOf { it[k] } }
+            fun pack(c: IntArray) = ((c[0] shr 3) shl 11) or ((c[1] shr 2) shl 5) or (c[2] shr 3)
+            val punch = !dxt5 && pix.any { it[3] < 128 }
+            var c0 = pack(hi)
+            var c1 = pack(lo)
+            if (punch) { val t = c0; c0 = minOf(t, c1); c1 = maxOf(t, c1) } else if (c0 < c1) { val t = c0; c0 = c1; c1 = t }
+            val p0 = rgb(c0)
+            val p1 = rgb(c1)
+            val pal = if (punch || c0 <= c1) {
+                listOf(p0, p1, IntArray(3) { (p0[it] + p1[it]) / 2 })
+            } else {
+                listOf(p0, p1, IntArray(3) { (2 * p0[it] + p1[it]) / 3 }, IntArray(3) { (p0[it] + 2 * p1[it]) / 3 })
+            }
+            var idx = 0L
+            for (i in 0 until 16) {
+                val p = pix[i]
+                val k = if (punch && p[3] < 128) 3 else pal.indices.minByOrNull { j -> (0 until 3).sumOf { (pal[j][it] - p[it]) * (pal[j][it] - p[it]) } }!!
+                idx = idx or (k.toLong() shl (2 * i))
+            }
+            val o = (by * bw + bx) * bs
+            val co = if (dxt5) o + 8 else o
+            out[co] = c0.toByte(); out[co + 1] = (c0 shr 8).toByte(); out[co + 2] = c1.toByte(); out[co + 3] = (c1 shr 8).toByte()
+            for (b in 0 until 4) out[co + 4 + b] = (idx shr (8 * b)).toByte()
+            if (dxt5) {
+                val a0 = pix.maxOf { it[3] }
+                val a1 = pix.minOf { it[3] }
+                val ap = IntArray(8)
+                ap[0] = a0; ap[1] = a1
+                for (i in 1..6) ap[i + 1] = ((7 - i) * a0 + i * a1) / 7
+                var bits = 0L
+                for (i in 0 until 16) {
+                    val k = if (a0 == a1) 0 else (0 until 8).minByOrNull { Math.abs(ap[it] - pix[i][3]) }!!
+                    bits = bits or (k.toLong() shl (3 * i))
+                }
+                out[o] = a0.toByte(); out[o + 1] = a1.toByte()
+                for (b in 0 until 6) out[o + 2 + b] = (bits shr (8 * b)).toByte()
+            }
+        }
+        return out
+    }
+
+    private data class DxtCase(val name: String, val pattern: ByteArray, val encoded: ByteArray, val format: Int)
+
+    private fun texDxt(data: ByteArray, format: Int, w: Int, h: Int): ByteArray {
+        val o = ByteArrayOutputStream()
+        o.write(cstr("TEXV0005")); o.write(cstr("TEXI0001"))
+        val tw = (w + 3) / 4 * 4
+        val th = (h + 3) / 4 * 4
+        for (v in intArrayOf(format, 2, tw, th, w, h, 0)) o.write(i32(v))
+        o.write(cstr("TEXB0003")); o.write(i32(1)); o.write(i32(-1))
+        o.write(i32(1)); o.write(i32(tw)); o.write(i32(th)); o.write(i32(0)); o.write(i32(data.size)); o.write(i32(data.size)); o.write(data)
+        return o.toByteArray()
+    }
 
     private fun writeScene(root: File, id: Long, title: String, textures: List<Pair<String, ByteArray>>) {
         val dir = File(root, id.toString()).apply { mkdirs() }
         val entries = listOf("scene.json" to sceneJson.toByteArray()) + textures +
-            listOf("shaders/effects/fx.frag" to shader.toByteArray(), "sounds/loop.mp3" to ByteArray(1000) { 7 })
+            listOf("shaders/effects/fx.frag" to shader.toByteArray(), "shaders/effects/fx2.frag" to shader2.toByteArray(), "sounds/loop.mp3" to ByteArray(1000) { 7 })
         pkg(File(dir, "scene.pkg"), entries)
-        File(dir, "project.json").writeText("{\n\t\"file\" : \"scene.json\",\n\t\"preview\" : \"preview.png\",\n\t\"title\" : \"$title\",\n\t\"type\" : \"scene\"\n}")
+        File(dir, "project.json").writeText(
+            "{\n\t\"file\" : \"scene.json\",\n\t\"general\" : {\n\t\t\"properties\" : {\n\t\t\t\"tint\" : { \"type\" : \"color\", \"value\" : \"0 1 0.5\" }\n\t\t}\n\t},\n" +
+                "\t\"preview\" : \"preview.png\",\n\t\"title\" : \"$title\",\n\t\"type\" : \"scene\"\n}",
+        )
         File(dir, "preview.png").writeBytes(png(8, 8, ByteArray(256) { -1 }))
     }
 
@@ -175,7 +269,22 @@ class ConvertSmokeTest {
         val w = 64
         val h = 32
         val pixels = pattern(w, h)
-        writeScene(root, sceneId, "Synthetic scene", listOf("materials/pattern.tex" to texPng(png(w, h, pixels), w, h)))
+        // DXT: 14 x 11 pictures in 16 x 12 blocks (the converter cuts them to the image size)
+        val dw = 14
+        val dh = 11
+        val p1 = dxtPattern(dw, dh, ramp = false)
+        val p5 = dxtPattern(dw, dh, ramp = true)
+        // (the encoder repeats the edge pixels into the padding, so 14 x 11 fills 4 x 3 blocks like 16 x 12)
+        val enc1 = dxtEncode(p1, dw, dh, dxt5 = false)
+        val enc5 = dxtEncode(p5, dw, dh, dxt5 = true)
+        writeScene(
+            root, sceneId, "Synthetic scene",
+            listOf(
+                "materials/pattern.tex" to texPng(png(w, h, pixels), w, h),
+                "materials/dxt1.tex" to texDxt(enc1, Tex.FORMAT_DXT1, dw, dh),
+                "materials/dxt5.tex" to texDxt(enc5, Tex.FORMAT_DXT5, dw, dh),
+            ),
+        )
         graph.downloadRoot.value = root
         graph.mpkgDir.value = out
         graph.library.rescanSoon()
@@ -233,6 +342,38 @@ class ConvertSmokeTest {
                     "pixel(3,31) = ${(0 until 4).map { rgba[(31 * w + 3) * 4 + it].toInt() and 0xff }}",
             )
             if (diffs != 0) throw AssertionError("$diffs pixel bytes differ")
+
+            // ---- DXT1 / DXT5: decoded, cut to 14 x 11, within the encoding's error of the pattern
+            for ((name, pat, enc, fmt) in listOf(DxtCase("materials/dxt1.tex", p1, enc1, Tex.FORMAT_DXT1), DxtCase("materials/dxt5.tex", p5, enc5, Tex.FORMAT_DXT5))) {
+                val (tx, sx, got) = mipRgba(data[name]!!)
+                if (sx != weworkshop.mpkg.Size(dw, dh) || tx.texW != dw || tx.format != 0) throw AssertionError("$name: mip $sx header ${tx.texW}x${tx.texH} fmt ${tx.format}")
+                val full = weworkshop.mpkg.Dxt.decode(enc, 16, 12, fmt).px
+                var same = true
+                var worstColour = 0
+                var worstAlpha = 0
+                for (y in 0 until dh) for (x in 0 until dw) for (k in 0 until 4) {
+                    val g = got[(y * dw + x) * 4 + k].toInt() and 0xff
+                    if (g != (full[(y * 16 + x) * 4 + k].toInt() and 0xff)) same = false
+                    val e = pat[(y * dw + x) * 4 + k].toInt() and 0xff
+                    val transparent = (pat[(y * dw + x) * 4 + 3].toInt() and 0xff) == 0 && fmt == Tex.FORMAT_DXT1
+                    if (k == 3) worstAlpha = maxOf(worstAlpha, Math.abs(g - e)) else if (!transparent) worstColour = maxOf(worstColour, Math.abs(g - e))
+                }
+                say("convert: $name -> ${sx}, ${if (same) "equal to mpkg-core's decoder" else "DIFFERS from mpkg-core's decoder"}; largest error against the pattern: colour $worstColour, alpha $worstAlpha")
+                if (!same) throw AssertionError("$name differs from the decoder")
+                if (worstColour > 48) throw AssertionError("$name colour error $worstColour")
+                if (worstAlpha > (if (fmt == Tex.FORMAT_DXT1) 0 else 12)) throw AssertionError("$name alpha error $worstAlpha")
+            }
+
+            // ---- option value and shader rules
+            val sceneOut = String(data["scene.json"]!!)
+            val baked = sceneOut.contains("\"value\" : \"0.00000 1.00000 0.50000\"")
+            val fx2 = String(data["shaders/effects/fx2.frag"]!!)
+            val rules = listOf("_we_tanh(glow", "gl_FragCoord.x", "removed redefinition of built-in fract()").filter { it in fx2 }
+            val notes = graph.conversions.state.value.records[sceneId]?.notes.orEmpty()
+            say("convert: scene.json tint ${if (baked) "BAKED from project.json" else "NOT baked"}; shader rules seen: $rules; notes: $notes")
+            if (!baked) throw AssertionError("user value not baked: $sceneOut")
+            if (rules.size != 3) throw AssertionError("shader rules missing: $fx2")
+            if (graph.conversions.state.value.records[sceneId]?.revision != weworkshop.mpkg.SceneConverter.REVISION) throw AssertionError("revision not recorded")
 
             // ---- Open in Wallpaper Engine: not installed here, so the Import File hint
             // The "Converting for the phone" toast sits over the list's bottom; wait for it to go first.

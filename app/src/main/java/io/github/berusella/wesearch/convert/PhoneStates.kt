@@ -3,6 +3,7 @@ package io.github.berusella.wesearch.convert
 import io.github.berusella.wesearch.download.ConvertedFile
 import io.github.berusella.wesearch.download.LibraryEntry
 import weworkshop.mpkg.Quality
+import weworkshop.mpkg.SceneConverter
 import weworkshop.mpkg.Size
 import weworkshop.steam.RecordLine
 
@@ -16,9 +17,24 @@ sealed interface PhoneState {
     data class Converting(val text: String, val fraction: Float, val cancelling: Boolean) : PhoneState
 
     /** [quality]: "Half" (what the choice meant), null when converted.json doesn't know the file (e.g. after a reinstall). */
-    data class Converted(val fileName: String, val path: String, val bytes: Long, val quality: String?, val notes: List<String>) : PhoneState {
+    /**
+     * [outdated]: converted.json says an older converter revision made the file (0.9 copied DXT
+     * pictures the phone can't show, had fewer shader fixes and no option values); converting
+     * again gives a better file. False when the revision is unknown (no record).
+     */
+    data class Converted(
+        val fileName: String,
+        val path: String,
+        val bytes: Long,
+        val quality: String?,
+        val notes: List<String>,
+        val outdated: Boolean = false,
+    ) : PhoneState {
         /** "Converted · Half · 10 MB" */
         val summary: String get() = listOfNotNull("Converted", quality, RecordLine.formatBytes(bytes).takeIf { it.isNotEmpty() }).joinToString(" · ")
+
+        /** "Half · 10 MB" */
+        val sizeText: String get() = listOfNotNull(quality, RecordLine.formatBytes(bytes).takeIf { it.isNotEmpty() }).joinToString(" · ")
     }
 
     /** The last attempt failed; [previous] is an older converted file that is still there. */
@@ -46,7 +62,10 @@ object PhoneStates {
         if (conv.queued.any { it.id == id }) return PhoneState.Queued
         val converted = file?.let { f ->
             val rec = conv.records[id]?.takeIf { it.file == f.name }
-            PhoneState.Converted(f.name, f.path, f.bytes, rec?.let { Quality.ofDivisor(it.divisor).label }, rec?.notes.orEmpty())
+            PhoneState.Converted(
+                f.name, f.path, f.bytes, rec?.let { Quality.ofDivisor(it.divisor).label }, rec?.notes.orEmpty(),
+                outdated = rec != null && rec.revision < SceneConverter.REVISION,
+            )
         }
         val failure = conv.failures[id]
         if (failure != null && (file == null || failure.at >= file.modifiedAt)) return PhoneState.Failed(failure.reason, converted)
