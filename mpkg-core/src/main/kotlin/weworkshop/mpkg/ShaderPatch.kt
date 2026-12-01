@@ -245,6 +245,23 @@ object IntLiteralRule : ShaderRule {
         val n = code.length
         while (i < n) {
             val c = code[i]
+            // A literal that starts with its point (`.5`, `.5e-3`) is copied whole: its exponent's
+            // digits are not a new integer literal (`.5e-3.0`, review 2C-L2).
+            if (c == '.' && i + 1 < n && isDigit(code[i + 1]) && (i == 0 || !isWordChar(code[i - 1]))) {
+                var j = i + 1
+                while (j < n && isDigit(code[j])) j++
+                if (j < n && (code[j] == 'e' || code[j] == 'E')) {
+                    var k = j + 1
+                    if (k < n && (code[k] == '+' || code[k] == '-')) k++
+                    if (k < n && isDigit(code[k])) {
+                        j = k
+                        while (j < n && isDigit(code[j])) j++
+                    }
+                }
+                out.appendRange(code, i, j)
+                i = j
+                continue
+            }
             if (!isDigit(c) || (i > 0 && (isWordChar(code[i - 1]) || code[i - 1] == '.'))) {
                 out.append(c)
                 i++
@@ -326,8 +343,9 @@ object IntLiteralRule : ShaderRule {
         val leftOp = endsWithArithOp(b)
         val rightOp = startsWithArithOp(a)
         if (!leftOp && !rightOp) return null
-        // The initialiser of an int declaration is an int expression (outside any call or constructor).
-        if (enc.openAt < 0 && inIntDeclaration(beforeRaw)) return null
+        // The initialiser of an int declaration is an int expression (outside any call or
+        // constructor), unless it is a condition (`int n = t > 0 ? 1 : 2;`), whose operands can be floats.
+        if (enc.openAt < 0 && inIntDeclaration(beforeRaw, afterRaw)) return null
         if (leftOp) {
             val left = lastOperand(trimTrailingArithOp(b))
             if (left.isNotEmpty() && mentionsFloat(left, tables)) return "arith-mixed"
@@ -376,15 +394,54 @@ object IntLiteralRule : ShaderRule {
         setOf(
             "vec2", "vec3", "vec4", "mat2", "mat3", "mat4", "CAST1", "CAST2", "CAST3", "CAST4",
             "texSample2DLod", "texture2DLod", "texture2DProj", "textureLod", "textureCubeLod", "textureProj", "textureGrad",
+            // Covered by the reference's prefixes too, and float-valued (review 2C-L1); not textureSize (an int).
+            "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "modf", "roundEven", "matrixCompMult",
+            "mat2x2", "mat2x3", "mat2x4", "mat3x2", "mat3x3", "mat3x4", "mat4x2", "mat4x3", "mat4x4",
+            "CAST2X2", "CAST3X3", "CAST4X4",
+            "texture2DProjLod", "texture3DLod", "texture3DProj", "texture3DProjLod", "textureProjLod",
+            "textureOffset", "textureLodOffset", "textureProjOffset", "textureGradOffset", "textureProjGrad",
         )
 
-    /** `int n = ...` (also ivec/uvec/bool, const or precision-qualified) at the start of the current statement. */
-    private val INT_DECL_STATEMENT = Regex("^\\s*(?:(?:const|highp|mediump|lowp)\\s+)*(?:int|uint|bool|[iub]vec[234])\\s+[A-Za-z_]\\w*\\s*(?:\\[[^\\]]*\\]\\s*)?=")
+    /**
+     * `int n = ...` (also uint/ivec/uvec, const or precision-qualified) at the start of the current
+     * statement. Not bool/bvec: their initialiser is a comparison, and its operands are often
+     * floats (`bool b = t > 0;`, review 2C-M2).
+     */
+    private val INT_DECL_STATEMENT = Regex("^\\s*(?:(?:const|highp|mediump|lowp)\\s+)*(?:int|uint|[iu]vec[234])\\s+[A-Za-z_]\\w*\\s*(?:\\[[^\\]]*\\]\\s*)?=")
 
-    private fun inIntDeclaration(beforeRaw: String): Boolean {
+    /**
+     * The literal (between [beforeRaw] and [afterRaw]) is in the initialiser of an int declaration
+     * that has no comparison or `?` outside parentheses: then the whole initialiser is int
+     * arithmetic. A comparison's operands can be floats, so such an initialiser is judged as any
+     * other expression.
+     */
+    private fun inIntDeclaration(beforeRaw: String, afterRaw: String): Boolean {
         var s = beforeRaw.length - 1
         while (s >= 0 && beforeRaw[s] != ';' && beforeRaw[s] != '{' && beforeRaw[s] != '}') s--
-        return INT_DECL_STATEMENT.containsMatchIn(beforeRaw.substring(s + 1))
+        val statement = beforeRaw.substring(s + 1)
+        val m = INT_DECL_STATEMENT.find(statement) ?: return false
+        val semi = afterRaw.indexOf(';')
+        return !hasTopLevelCondition(statement.substring(m.range.last + 1) + " " + (if (semi < 0) afterRaw else afterRaw.substring(0, semi)))
+    }
+
+    /** A comparison (`< > <= >= == !=`, not the shifts `<< >>`) or `?` outside parentheses and brackets. */
+    private fun hasTopLevelCondition(e: String): Boolean {
+        var depth = 0
+        var i = 0
+        while (i < e.length) {
+            val c = e[i]
+            when {
+                c == '(' || c == '[' -> depth++
+                c == ')' || c == ']' -> depth--
+                depth != 0 -> {}
+                c == '?' -> return true
+                (c == '<' || c == '>') && at(e, i + 1) == c -> i++ // a shift
+                c == '<' || c == '>' -> return true
+                (c == '=' || c == '!') && at(e, i + 1) == '=' -> return true
+            }
+            i++
+        }
+        return false
     }
 
     private fun findEnclosing(s: String): Enclosing {
@@ -532,23 +589,42 @@ object IntLiteralRule : ShaderRule {
             var k = j
             while (k < n && ws(line[k])) k++
             if (k >= n || !isIdStart(line[k])) return null
+            // Every declarator: `float a, b;`, `vec2 p = f(x, y), q;` (an initialiser is skipped up
+            // to its top-level comma; review 2C-L1: only the first name was recorded).
             val names = ArrayList<String>()
             var p = k
-            while (p < n) {
-                if (isIdStart(line[p])) {
-                    val s = p
-                    while (p < n && isWordChar(line[p])) p++
-                    names += line.substring(s, p)
-                    continue
-                }
-                if (line[p] == '[') {
+            while (p < n && isIdStart(line[p])) {
+                val s = p
+                while (p < n && isWordChar(line[p])) p++
+                val name = line.substring(s, p)
+                while (p < n && ws(line[p])) p++
+                // After a comma, `int b` or `in vec2 c` is a parameter list's next parameter, not a declarator.
+                if (names.isNotEmpty() && ((p < n && isIdStart(line[p])) || isDeclType(name) || name in QUALIFIERS)) break
+                names += name
+                while (p < n && line[p] == '[') {
                     while (p < n && line[p] != ']') p++
                     p++
-                    continue
+                    while (p < n && ws(line[p])) p++
                 }
-                if (line[p] == ';' || line[p] == ')') break
-                if (line[p] != '=' && line[p] != ',') break
+                if (p < n && line[p] == '=') {
+                    p++
+                    var depth = 0
+                    while (p < n) {
+                        val c = line[p]
+                        if (c == '(' || c == '[') {
+                            depth++
+                        } else if (c == ')' || c == ']') {
+                            if (depth == 0) break
+                            depth--
+                        } else if (depth == 0 && (c == ',' || c == ';')) {
+                            break
+                        }
+                        p++
+                    }
+                }
+                if (p >= n || line[p] != ',') break
                 p++
+                while (p < n && ws(line[p])) p++
             }
             return if (names.isEmpty()) null else word to names
         }
